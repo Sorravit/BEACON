@@ -196,6 +196,18 @@ def fetch_live_models_sync(
         )
         return []
 
+    results = _parse_live_models(data, prefix_filters)
+
+    logger.info(
+        "Dynamic model listing: %d model(s) fetched from %s", len(results), url
+    )
+    return results
+
+
+def _parse_live_models(
+    data: object, prefix_filters: Optional[List[str]] = None
+) -> List[ModelInfo]:
+    """Parse raw JSON from a /models endpoint into ModelInfo objects."""
     # OpenAI /models shape: {"object": "list", "data": [{...}, ...]}
     # Some providers wrap differently; handle both.
     entries: List[object] = []
@@ -229,10 +241,6 @@ def fetch_live_models_sync(
                 dynamic=True,
             )
         )
-
-    logger.info(
-        "Dynamic model listing: %d model(s) fetched from %s", len(results), url
-    )
     return results
 
 
@@ -315,24 +323,11 @@ class ModelRegistry:
     # ── construction ─────────────────────────────────────────────────────────
 
     @classmethod
-    def load(
+    def _prepare_registry_data(
         cls,
-        path: Optional[os.PathLike | str] = None,
-        env_default: Optional[str] = None,
-    ) -> "ModelRegistry":
-        """Load the registry from ``models.yaml``, optionally merging live models.
-
-        When ``DYNAMIC_MODEL_LISTING_ENABLED=true`` this makes a *synchronous*
-        HTTP call to ``GET {OPENAI_BASE_URL}/models``, guarded by
-        ``DYNAMIC_MODEL_LISTING_TIMEOUT_SECS`` (default 10 s).  On any failure
-        the static registry is used as-is (silent fallback).
-
-        Args:
-            path: Optional explicit path.  Defaults to ``$MODELS_CONFIG_FILE``
-                or ``models.yaml`` in the working directory.
-            env_default: Model id from the environment (e.g. ``AI_MODEL``) used
-                as the default when the YAML omits one.
-        """
+        path: Optional[os.PathLike | str],
+        env_default: Optional[str],
+    ) -> tuple[Path, Dict[str, object], List[ModelInfo], str]:
         registry_path = Path(
             path or os.getenv("MODELS_CONFIG_FILE", "models.yaml")
         )
@@ -341,7 +336,7 @@ class ModelRegistry:
         if registry_path.exists():
             try:
                 data = yaml.safe_load(registry_path.read_text(encoding="utf-8")) or {}
-            except Exception as exc:  # pragma: no cover - defensive
+            except Exception as exc:
                 logger.error("Failed to parse %s: %s", registry_path, exc)
                 data = {}
         else:
@@ -364,6 +359,31 @@ class ModelRegistry:
                     ModelInfo(id=extra, label=extra, description="(from environment)")
                 )
                 known_ids.add(extra)
+
+        return registry_path, data, static_models, default_model
+
+    @classmethod
+    def load(
+        cls,
+        path: Optional[os.PathLike | str] = None,
+        env_default: Optional[str] = None,
+    ) -> "ModelRegistry":
+        """Load the registry from ``models.yaml``, optionally merging live models.
+
+        When ``DYNAMIC_MODEL_LISTING_ENABLED=true`` this makes a *synchronous*
+        HTTP call to ``GET {OPENAI_BASE_URL}/models``, guarded by
+        ``DYNAMIC_MODEL_LISTING_TIMEOUT_SECS`` (default 10 s).  On any failure
+        the static registry is used as-is (silent fallback).
+
+        Args:
+            path: Optional explicit path.  Defaults to ``$MODELS_CONFIG_FILE``
+                or ``models.yaml`` in the working directory.
+            env_default: Model id from the environment (e.g. ``AI_MODEL``) used
+                as the default when the YAML omits one.
+        """
+        registry_path, data, static_models, default_model = cls._prepare_registry_data(
+            path, env_default
+        )
 
         # ── Dynamic listing (sync path, used at startup) ──────────────────
         all_models = static_models
@@ -409,36 +429,9 @@ class ModelRegistry:
         Uses :func:`fetch_live_models_async` so the event loop is never blocked
         during the live API call.
         """
-        registry_path = Path(
-            path or os.getenv("MODELS_CONFIG_FILE", "models.yaml")
+        registry_path, data, static_models, default_model = cls._prepare_registry_data(
+            path, env_default
         )
-
-        data: Dict[str, object] = {}
-        if registry_path.exists():
-            try:
-                data = yaml.safe_load(registry_path.read_text(encoding="utf-8")) or {}
-            except Exception as exc:
-                logger.error("Failed to parse %s: %s", registry_path, exc)
-                data = {}
-        else:
-            logger.warning(
-                "Model registry %s not found — using built-in fallback", registry_path
-            )
-
-        static_models = cls._parse_models(data.get("models"))
-        default_model = (
-            data.get("default")
-            or env_default
-            or (static_models[0].id if static_models else _FALLBACK_DEFAULT)
-        )
-
-        known_ids = {m.id for m in static_models}
-        for extra in (default_model, env_default):
-            if extra and extra not in known_ids:
-                static_models.append(
-                    ModelInfo(id=extra, label=extra, description="(from environment)")
-                )
-                known_ids.add(extra)
 
         all_models = static_models
         if _dynamic_listing_enabled():

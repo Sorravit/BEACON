@@ -21,7 +21,7 @@ opentelemetry-exporter-otlp-proto-http>=1.24.0
 opentelemetry-instrumentation-fastapi>=0.45b0
 opentelemetry-instrumentation-httpx>=0.45b0
 prometheus-client>=0.20.0
-opentelemetry-instrumentation-logging>=0.45b0
+opentelemetry-instrumentation-logging>=0.63b0
 python-pptx>=0.6.21
 # -- Async I/O fix (Step 2) -------------------------------------------
 # aiofiles : async drop-in for built-in open(). Fixes blocking file I/O

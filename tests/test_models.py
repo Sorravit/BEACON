@@ -1,7 +1,7 @@
 """Tests for the curated model registry (core.models.ModelRegistry)."""
 
 import textwrap
-
+import pytest
 from core.models import ModelRegistry
 
 
@@ -97,4 +97,24 @@ def test_env_default_is_always_selectable(tmp_path) -> None:
     # The env model is injected so a configured AI_MODEL is never unselectable.
     assert registry.has("custom-env-model")
     assert registry.has("model-a")
+
+
+@pytest.mark.asyncio
+async def test_load_async_parses_models_and_roles(tmp_path) -> None:
+    path = _write_registry(
+        tmp_path,
+        """
+        default: model-a
+        roles:
+          chat: model-a
+        models:
+          - id: model-a
+            label: Model A
+        """,
+    )
+    registry = await ModelRegistry.load_async(path=path)
+
+    assert registry.default_model == "model-a"
+    assert "model-a" in registry.ids()
+    assert registry.model_for_role("chat") == "model-a"
 
