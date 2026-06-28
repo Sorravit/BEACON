@@ -1,11 +1,9 @@
 models:
   - id: global/anthropic.claude-sonnet-4-6
     label: Claude Sonnet 4.6
-    description: Powerful reasoning and creative writing
+    description: Powerful reasoning and creative writing (Extended Thinking enabled)
   - id: global/anthropic.claude-sonnet-4-5-20250929-v1:0
-    label: Claude Sonnet 3.5
-  - id: global/claude-3-7-sonnet-1
-    label: Claude Sonnet 3.7
+    label: Claude Sonnet 4.5
   - id: global/gpt-5.1-chat
     label: GPT-5.1
   - id: global/ibm/granite-4-h-small
@@ -14,6 +12,7 @@ models:
     label: Llama 3.3 70B
   - id: global/mistralai/mistral-medium-2505
     label: Mistral Medium
+  # global/o3-mini: does not accept temperature param — requires code fix in response_mixin.py to strip temperature conditionally
   - id: global/o3-mini
     label: o3-mini
 
