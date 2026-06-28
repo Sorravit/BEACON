@@ -1,2 +1,20 @@
-fetched_at: 1782664902.00652
-models: []
+models:
+  - id: global/anthropic.claude-sonnet-4-6
+    label: Claude 3.5 Sonnet
+    description: Powerful reasoning and creative writing
+  - id: global/anthropic.claude-sonnet-4-5-20250929-v1:0
+    label: Claude 3.5 Sonnet (Legacy)
+  - id: global/claude-3-7-sonnet-1
+    label: Claude 3.7 Sonnet
+  - id: global/gpt-5.1-chat
+    label: GPT-5.1
+  - id: global/ibm/granite-4-h-small
+    label: IBM Granite 4
+  - id: global/meta-llama/llama-3-3-70b-instruct
+    label: Llama 3.3 70B
+  - id: global/mistralai/mistral-medium-2505
+    label: Mistral Medium
+  - id: global/o3-mini
+    label: o3-mini
+
+default: global/anthropic.claude-sonnet-4-6
