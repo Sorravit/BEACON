@@ -1,19 +1,57 @@
 models:
+  # --- Anthropic ---
   - id: global/anthropic.claude-sonnet-4-6
-    label: Claude Sonnet 4.6
-    description: Powerful reasoning and creative writing (Extended Thinking enabled)
+    label: Claude Sonnet 4.6 (Extended Thinking)
+    description: Extended Thinking enabled. Requires max_tokens > 16000.
+    extended_thinking: true
+
   - id: global/anthropic.claude-sonnet-4-5-20250929-v1:0
     label: Claude Sonnet 4.5
-  - id: global/gpt-5.1-chat
-    label: GPT-5.1
-  - id: global/ibm/granite-4-h-small
-    label: IBM Granite 4
-  - id: global/meta-llama/llama-3-3-70b-instruct
-    label: Llama 3.3 70B
-  - id: global/mistralai/mistral-medium-2505
-    label: Mistral Medium
-  # global/o3-mini: does not accept temperature param — requires code fix in response_mixin.py to strip temperature conditionally
-  - id: global/o3-mini
-    label: o3-mini
 
-default: global/anthropic.claude-sonnet-4-6
+  - id: global/anthropic.claude-haiku-4-5-20251001-v1:0
+    label: Claude Haiku 4.5
+    description: Fast and lightweight Claude model. Extended Thinking enabled. Requires max_tokens > 16000.
+    extended_thinking: true
+
+  # global/claude-sonnet-4-20250514  — REMOVED: invalid security token (not accessible with this API key)
+  # global/claude-3-7-sonnet-1       — REMOVED: sunset by IBM ICA (DS5623)
+
+  # --- OpenAI ---
+  - id: global/gpt-5
+    label: GPT-5
+    description: Requires max_completion_tokens instead of max_tokens. Temperature must be default (1).
+    use_max_completion_tokens: true
+    no_temperature: true
+
+  - id: global/gpt-5.1-chat
+    label: GPT-5.1 Chat
+
+  - id: global/o3-mini
+    label: o3 Mini
+    description: Does not support temperature parameter.
+    no_temperature: true
+
+  # --- Meta ---
+  - id: global/meta-llama/llama-4-maverick-17b-128e-instruct-fp8
+    label: Llama 4 Maverick 17B
+    description: Meta Llama 4 Maverick, 17B parameters, FP8 quantized.
+
+  - id: global/meta-llama/llama-3-3-70b-instruct
+    label: Llama 3.3 70B Instruct
+
+  # global/meta-llama/llama-3-1-70b-instruct — REMOVED: not found / deprecated on IBM ICA
+
+  # --- Mistral ---
+  - id: global/mistralai/mistral-medium-2505
+    label: Mistral Medium (May 2025)
+
+  # --- IBM ---
+  - id: global/ibm/granite-4-h-small
+    label: IBM Granite 4 Small
+
+  # --- Salesforce ---
+  - id: global/SALESFORCE-1
+    label: Salesforce-1
+
+  # --- Embeddings (not for chat) ---
+  # global/scribeflow/embeddings — embeddings only, excluded from chat model list

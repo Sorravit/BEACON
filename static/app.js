@@ -1296,6 +1296,23 @@ async function stopAllTasks(){
   finally{if(btn){btn.disabled=false;btn.textContent='\u23F9 Stop All';}}
 }
 
+async function clearStoppedTasks(){
+  const btn=document.getElementById('tasks-clear-stopped-btn');
+  if(btn){btn.disabled=true;btn.textContent='\u2026';}
+  try{
+    const r=await fetch('/tasks/clear-stopped',{method:'POST'});
+    const d=await r.json();
+    (d.cleared||[]).forEach(name=>{
+      stopLogStream(name);
+      const el=document.querySelector('.task-item[data-name="'+name+'"]');
+      if(el)el.remove();
+    });
+    await refreshTasksList();refreshTasksBadge();
+    showToast((d.cleared||[]).length?('Cleared '+d.cleared.length+' stopped task'+(d.cleared.length>1?'s':'')):'No stopped tasks to clear');
+  }catch(e){showToast('Failed to clear stopped tasks');}
+  finally{if(btn){btn.disabled=false;btn.textContent='\uD83E\uDDF9 Clear Stopped';}}
+}
+
 function collapseAllLogs(){
   document.querySelectorAll('.task-log.expanded').forEach(log=>{
     const name=log.id.replace('log-','');

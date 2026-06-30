@@ -91,6 +91,44 @@ async def stop_all_tasks():
     return {"status": "done", "tasks": results}
 
 
+@router.post("/tasks/clear-stopped")
+async def clear_stopped_tasks():
+    """Remove lock + log only for tasks that are no longer running."""
+    names = set()
+    for lf in glob.glob("/tmp/bg_task_*.lock"):
+        names.add(Path(lf).stem.replace("bg_task_", ""))
+    os.makedirs("logs", exist_ok=True)
+    for lf in glob.glob("logs/bg_*.log"):
+        names.add(Path(lf).stem[3:])
+
+    async def _is_running(name: str) -> bool:
+        _proc = await asyncio.create_subprocess_exec(
+            "pgrep", "-f", f"background_task.*--name.*{name}",
+            stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
+        )
+        await _proc.wait()
+        return _proc.returncode == 0
+
+    cleared = []
+    for name in sorted(names):
+        if await _is_running(name):
+            continue
+        lockfile = f"/tmp/bg_task_{name}.lock"
+        log_file = Path(f"logs/bg_{name}.log")
+        try:
+            if os.path.exists(lockfile):
+                os.remove(lockfile)
+        except Exception:
+            pass
+        try:
+            if log_file.exists():
+                log_file.unlink()
+        except Exception:
+            pass
+        cleared.append(name)
+    return {"status": "done", "cleared": cleared}
+
+
 # ── Per-task routes — must come AFTER all static /tasks/* routes ──────────────
 @router.post("/tasks/{name}/stop")
 async def stop_task(name: str):
