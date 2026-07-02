@@ -224,11 +224,25 @@ class ResponseMixin:
                 _total_timeout = float(os.getenv("LLM_REQUEST_TIMEOUT", "0"))
                 _nonstream_timeout = _total_timeout if _total_timeout > 0 else None
 
+                # Application-level retry budget for the robust non-streaming path.
+                # Distinct from LLM_MAX_RETRIES (the SDK/httpx connection-level retry
+                # applied inside AsyncOpenAI). LLM_REQUEST_MAX_RETRY re-issues the
+                # WHOLE completion request when it returns timed-out / empty / errored
+                # — the failure modes the SDK does NOT retry. Default 1 preserves the
+                # previous "retry once" behaviour. Set 0 to disable, or higher for
+                # flakier upstreams. A short exponential backoff is applied between tries.
+                _max_retry = int(os.getenv("LLM_REQUEST_MAX_RETRY", "1"))
+                if _max_retry < 0:
+                    _max_retry = 0
+
                 # One non-streaming completion. Returns (text, reason) where
                 # reason is "" on success, else "timeout" / "empty" / "error: …".
-                async def _nonstream_once(span=None):
+                async def _nonstream_once(span=None, override_model=None):
+                    _params = {**params}
+                    if override_model:
+                        _params["model"] = override_model
                     try:
-                        _coro = self.client.chat.completions.create(**params)
+                        _coro = self.client.chat.completions.create(**_params)
                         if _nonstream_timeout is not None:
                             _resp = await asyncio.wait_for(_coro, timeout=_nonstream_timeout)
                         else:
@@ -236,11 +250,29 @@ class ResponseMixin:
                     except asyncio.TimeoutError:
                         return "", "timeout"
                     except Exception as _exc:
+                        _exc_str = str(_exc)
+                        _exc_name = type(_exc).__name__
+                        # Detect 404 / NotFoundError: model not found at the provider.
+                        # Try once more with the registry fallback model before giving up.
+                        _is_404 = (
+                            "404" in _exc_str
+                            or "NotFoundError" in _exc_name
+                            or "not found" in _exc_str.lower()
+                        )
+                        if _is_404 and not override_model:
+                            _fallback = self.config.resolve_model(None, role="chat")
+                            # Only retry if fallback differs from the failing model
+                            if _fallback and _fallback != _params.get("model"):
+                                logger.warning(
+                                    "LLM 404 on model %s — retrying with fallback %s",
+                                    _params.get("model"), _fallback,
+                                )
+                                return await _nonstream_once(span=span, override_model=_fallback)
                         logger.warning(
                             "LLM non-streaming call failed: %s: %s",
-                            type(_exc).__name__, _exc,
+                            _exc_name, _exc,
                         )
-                        return "", f"error: {type(_exc).__name__}: {_exc}"
+                        return "", f"error: {_exc_name}: {_exc}"
                     _txt = _resp.choices[0].message.content or ""
                     _usage = getattr(_resp, "usage", None)
                     if span is not None and _usage:
@@ -250,6 +282,34 @@ class ResponseMixin:
                         except Exception:
                             pass
                     return _txt, ("" if _txt.strip() else "empty")
+
+                # Robust non-streaming call with application-level retries.
+                # Retries on timeout / empty / upstream-error up to _max_retry extra
+                # attempts (total = _max_retry + 1) with exponential backoff capped at 8s.
+                # Returns as soon as a non-empty response is obtained; the 404-fallback
+                # inside _nonstream_once is attempted on every individual try.
+                async def _nonstream_with_retries(span=None):
+                    _text, _reason = "", ""
+                    _attempts = _max_retry + 1
+                    for _attempt in range(_attempts):
+                        _text, _reason = await _nonstream_once(span)
+                        if _text.strip():
+                            if _attempt > 0:
+                                logger.info(
+                                    "LLM non-streaming recovered on attempt %d/%d (model=%s)",
+                                    _attempt + 1, _attempts, effective_model,
+                                )
+                            return _text, ""
+                        if _attempt < _max_retry:
+                            _backoff = min(2 ** _attempt, 8)  # 1s → 2s → 4s → 8s …
+                            logger.warning(
+                                "LLM non-streaming attempt %d/%d failed (%s) — "
+                                "retrying in %.0fs (model=%s)",
+                                _attempt + 1, _attempts, _reason or "empty",
+                                _backoff, effective_model,
+                            )
+                            await asyncio.sleep(_backoff)
+                    return _text, _reason
 
                 response_text = ""
                 fail_reason = ""
@@ -320,12 +380,14 @@ class ResponseMixin:
                                 )
                                 response_text, fail_reason = "", "timeout"
                             except Exception as _sexc:
+                                _sexc_str = str(_sexc)
+                                _sexc_name = type(_sexc).__name__
                                 logger.warning(
                                     "LLM streaming call failed: %s: %s",
-                                    type(_sexc).__name__, _sexc,
+                                    _sexc_name, _sexc,
                                 )
                                 response_text = ""
-                                fail_reason = f"error: {type(_sexc).__name__}: {_sexc}"
+                                fail_reason = f"error: {_sexc_name}: {_sexc}"
 
                             # Resilience: a streaming stall/empty/error is the #1
                             # cause of "returns nothing". Retry ONCE via the more
@@ -336,7 +398,7 @@ class ResponseMixin:
                                     "retrying once non-streaming (model=%s)",
                                     fail_reason, time.monotonic() - _t_start, effective_model,
                                 )
-                                _retry_text, _retry_reason = await _nonstream_once(llm_span)
+                                _retry_text, _retry_reason = await _nonstream_with_retries(llm_span)
                                 if _retry_text.strip():
                                     # Recovered. The final-response branch below
                                     # emits tokens to the UI, so don't stream here.
@@ -352,7 +414,7 @@ class ResponseMixin:
                     else:
                         # NON-STREAMING MODE: CLI / planning / background tasks.
                         with llm_span_cm as llm_span:
-                            response_text, fail_reason = await _nonstream_once(llm_span)
+                            response_text, fail_reason = await _nonstream_with_retries(llm_span)
 
                 if not response_text or fail_reason:
                     _elapsed = time.monotonic() - _t_start

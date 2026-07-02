@@ -118,9 +118,9 @@ MAX_TOOL_ITERATIONS = 10_000_000  # effectively unlimited — run as long as nee
 # - Dynamically trims based on actual token count, not message count
 # - Keeps as many recent messages as possible within token limit
 # - System message is always kept
-# tiktoken gives accurate counts now — raised from 80k. Actual Claude limit is 200k.
-# and the system message (with tools XML) + memory context add thousands of untracked tokens.
-MAX_CONVERSATION_TOKENS = 80000
+# tiktoken gives accurate counts now. Proven IBM ICA hard limit = 1,045,000 tokens (HTTP 400 at 1,050,000).
+# 200k history + ~30k system/tools overhead = 230k total -> 4.5x safety margin.
+MAX_CONVERSATION_TOKENS = 200000
 # Max characters for the memory context block injected per user message
 MAX_MEMORY_CONTEXT_CHARS = 3000
 
