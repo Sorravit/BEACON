@@ -38,7 +38,10 @@ class Config:
                 continue
 
             key, value = line.split("=", 1)
-            os.environ[key.strip()] = value.strip().strip("\"'")
+            key = key.strip()
+            # Only set if not already in environment (env always wins over .env file)
+            if key not in os.environ:
+                os.environ[key] = value.strip().strip("\"'")
 
     def _load_config(self):
         """Load configuration values from environment."""
@@ -55,6 +58,16 @@ class Config:
         # Honour the registry default unless AI_MODEL was explicitly set.
         if "AI_MODEL" not in os.environ:
             self.model = self.models.default_model
+
+        # ── Provider resolution ───────────────────────────────────────────────
+        # When models.yaml has a `providers:` block, resolve base_url + api_key
+        # from the active model's declared provider.  Supports IBM ICA, local
+        # Ollama, and any future endpoints without touching code.
+        # Falls back to OPENAI_BASE_URL / OPENAI_API_KEY when providers absent.
+        provider = self.models.get_provider(self.model)
+        if provider:
+            self.base_url = provider.resolved_base_url  # honours OLLAMA_BASE_URL / ICA_BASE_URL override
+            self.api_key = provider.api_key
 
     def resolve_model(self, requested: Optional[str] = None, role: Optional[str] = None) -> str:
         """Resolve a requested/role model id to a valid registered model.

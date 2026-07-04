@@ -1,57 +1,129 @@
+# =============================================================================
+# BEACON Model Registry
+# =============================================================================
+#
+# providers:   Named endpoint configs.
+#              api_key_env  = the .env var that holds the secret.
+#              base_url_env = OPTIONAL .env var that OVERRIDES base_url.
+#                             Use this so private IPs / corporate URLs never
+#                             get committed to git — put the real URL in .env.
+#              enabled      = false means BEACON hides this provider from the
+#                             model picker. Users who never set the env var
+#                             won't see dead entries in the UI.
+#              Secrets are NEVER stored here — only the var names.
+#
+# models:      Each model may declare a `provider:` field.
+#              Omit `provider:` → falls back to `default_provider`.
+#
+# default_provider: Used when a model has no `provider:` field.
+#
+# =============================================================================
+
+# ── Providers ─────────────────────────────────────────────────────────────────
+providers:
+  ibm_ica:
+    base_url: https://sg.ica.ibm.com/ica/apis/v3   # public IBM ICA endpoint
+    base_url_env: ICA_BASE_URL                      # optional override via .env
+    api_key_env: OPENAI_API_KEY                     # secret lives in .env
+    enabled: true
+    timeout: 0                                      # 0 = no limit
+
+  local_ollama:
+    type: ollama                              # triggers auto-detect on startup
+    base_url: http://localhost:11434/v1             # safe default (localhost)
+    base_url_env: OLLAMA_BASE_URL                   # override → e.g. http://192.168.1.176:11434/v1
+    api_key_env: OLLAMA_API_KEY                     # .env: OLLAMA_API_KEY=ollama
+    enabled: false                                  # OFF by default — set OLLAMA_ENABLED=true in .env
+    timeout: 120
+    extra:
+      think: false                                  # Qwen3 thinking mode off
+
+default_provider: ibm_ica
+
+# ── Models ────────────────────────────────────────────────────────────────────
 models:
   # --- Anthropic ---
   - id: global/anthropic.claude-sonnet-4-6
     label: Claude Sonnet 4.6 (Extended Thinking)
     description: Extended Thinking enabled. Requires max_tokens > 16000.
+    provider: ibm_ica
     extended_thinking: true
 
   - id: global/anthropic.claude-sonnet-4-5-20250929-v1:0
     label: Claude Sonnet 4.5
+    provider: ibm_ica
 
   - id: global/anthropic.claude-haiku-4-5-20251001-v1:0
     label: Claude Haiku 4.5
     description: Fast and lightweight Claude model. Extended Thinking enabled. Requires max_tokens > 16000.
+    provider: ibm_ica
     extended_thinking: true
 
-  # global/claude-sonnet-4-20250514  — REMOVED: invalid security token (not accessible with this API key)
+  # global/claude-sonnet-4-20250514  — REMOVED: invalid security token
   # global/claude-3-7-sonnet-1       — REMOVED: sunset by IBM ICA (DS5623)
 
   # --- OpenAI ---
   - id: global/gpt-5
     label: GPT-5
     description: Requires max_completion_tokens instead of max_tokens. Temperature must be default (1).
+    provider: ibm_ica
     use_max_completion_tokens: true
     no_temperature: true
 
   - id: global/gpt-5.1-chat
     label: GPT-5.1 Chat
+    provider: ibm_ica
 
   - id: global/o3-mini
     label: o3 Mini
     description: Does not support temperature parameter.
+    provider: ibm_ica
     no_temperature: true
 
   # --- Meta ---
   - id: global/meta-llama/llama-4-maverick-17b-128e-instruct-fp8
     label: Llama 4 Maverick 17B
     description: Meta Llama 4 Maverick, 17B parameters, FP8 quantized.
+    provider: ibm_ica
 
   - id: global/meta-llama/llama-3-3-70b-instruct
     label: Llama 3.3 70B Instruct
+    provider: ibm_ica
 
   # global/meta-llama/llama-3-1-70b-instruct — REMOVED: not found / deprecated on IBM ICA
 
   # --- Mistral ---
   - id: global/mistralai/mistral-medium-2505
     label: Mistral Medium (May 2025)
+    provider: ibm_ica
 
   # --- IBM ---
   - id: global/ibm/granite-4-h-small
     label: IBM Granite 4 Small
+    provider: ibm_ica
 
   # --- Salesforce ---
   - id: global/SALESFORCE-1
     label: Salesforce-1
+    provider: ibm_ica
+
+  # --- Local (Ollama) ---
+  # Only appears in model picker when local_ollama enabled: true
+  # Set OLLAMA_ENABLED=true + OLLAMA_BASE_URL in .env to activate
+  - id: huihui_ai/Qwen3.6-abliterated:27b
+    label: Qwen3 27B (Local)
+    context: 262144
+    description: Local Ollama model. Private, no data leaves the network.
+    provider: local_ollama
+    tags: [local, private]
 
   # --- Embeddings (not for chat) ---
   # global/scribeflow/embeddings — embeddings only, excluded from chat model list
+
+# ── Role defaults (used by the multi-agent orchestrator) ─────────────────────
+roles:
+  researcher: global/gpt-5.1-chat
+  verifier: global/anthropic.claude-sonnet-4-5-20250929-v1:0
+  planner: global/o3-mini
+  engineer: global/anthropic.claude-sonnet-4-6
+  devops: global/anthropic.claude-sonnet-4-6

@@ -400,7 +400,7 @@ class TestRunMultiModelInference:
     """Tests for the concurrent multi-model inference function."""
 
     def _run(self, coro):
-        return asyncio.get_event_loop().run_until_complete(coro)
+        return asyncio.run(coro)
 
     def test_single_model_returns_one_result(self):
         from core.multi_inference import run_multi_model_inference

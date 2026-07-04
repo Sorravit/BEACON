@@ -69,6 +69,29 @@ class ResponseMixin:
         # Resolve the model for this call from the curated registry (never trust
         # a raw client value — an unknown id degrades to the chat default).
         effective_model = self.config.resolve_model(model, role="chat")
+        # ── per-request client: re-route if model lives on a different provider ──
+        # Use getattr so tests that build config as SimpleNamespace (no get_provider)
+        # or MagicMock still work — they fall through to self.client safely.
+        import os as _os
+        from core.models import ProviderConfig as _ProviderConfig
+        _get_provider_fn = getattr(self.config.models, 'get_provider', None)
+        _prov = _get_provider_fn(effective_model) if callable(_get_provider_fn) else None
+        _cfg_base_url = getattr(self.config, 'base_url', '')
+        if (
+            isinstance(_prov, _ProviderConfig)
+            and _prov.resolved_base_url != _cfg_base_url
+        ):
+            from openai import AsyncOpenAI as _AsyncOpenAI
+            _api_key = _os.environ.get(_prov.api_key_env, '') or getattr(self.config, 'api_key', '')
+            _effective_client = _AsyncOpenAI(
+                base_url=_prov.resolved_base_url,
+                api_key=_api_key,
+                timeout=600,
+            )
+        else:
+            _effective_client = self.client
+        # ─────────────────────────────────────────────────────────────────────────
+
 
         # Resolve which ToolManager to use for this call — never mutate self.tools
         effective_tools = tools if tools is not None else self.tools
@@ -242,7 +265,7 @@ class ResponseMixin:
                     if override_model:
                         _params["model"] = override_model
                     try:
-                        _coro = self.client.chat.completions.create(**_params)
+                        _coro = _effective_client.chat.completions.create(**_params)
                         if _nonstream_timeout is not None:
                             _resp = await asyncio.wait_for(_coro, timeout=_nonstream_timeout)
                         else:
@@ -252,22 +275,6 @@ class ResponseMixin:
                     except Exception as _exc:
                         _exc_str = str(_exc)
                         _exc_name = type(_exc).__name__
-                        # Detect 404 / NotFoundError: model not found at the provider.
-                        # Try once more with the registry fallback model before giving up.
-                        _is_404 = (
-                            "404" in _exc_str
-                            or "NotFoundError" in _exc_name
-                            or "not found" in _exc_str.lower()
-                        )
-                        if _is_404 and not override_model:
-                            _fallback = self.config.resolve_model(None, role="chat")
-                            # Only retry if fallback differs from the failing model
-                            if _fallback and _fallback != _params.get("model"):
-                                logger.warning(
-                                    "LLM 404 on model %s — retrying with fallback %s",
-                                    _params.get("model"), _fallback,
-                                )
-                                return await _nonstream_once(span=span, override_model=_fallback)
                         logger.warning(
                             "LLM non-streaming call failed: %s: %s",
                             _exc_name, _exc,
@@ -341,7 +348,7 @@ class ResponseMixin:
                                         pass
 
                                 stream = await asyncio.wait_for(
-                                    self.client.chat.completions.create(**stream_params),
+                                    _effective_client.chat.completions.create(**stream_params),
                                     timeout=_idle_timeout,  # time-to-first-token guard
                                 )
                                 # Manual iteration so each chunk fetch has its own
@@ -389,28 +396,20 @@ class ResponseMixin:
                                 response_text = ""
                                 fail_reason = f"error: {_sexc_name}: {_sexc}"
 
-                            # Resilience: a streaming stall/empty/error is the #1
-                            # cause of "returns nothing". Retry ONCE via the more
-                            # robust non-streaming call before giving up.
-                            if fail_reason:
-                                logger.warning(
-                                    "Streaming response failed (%s) after %.1fs — "
-                                    "retrying once non-streaming (model=%s)",
-                                    fail_reason, time.monotonic() - _t_start, effective_model,
-                                )
-                                _retry_text, _retry_reason = await _nonstream_with_retries(llm_span)
-                                if _retry_text.strip():
-                                    # Recovered. The final-response branch below
-                                    # emits tokens to the UI, so don't stream here.
-                                    response_text, fail_reason = _retry_text, ""
-                                else:
-                                    fail_reason = _retry_reason or fail_reason
-
                             if llm_span is not None:
                                 llm_span.set_attribute("llm.response_chars", len(response_text))
                                 llm_span.set_attribute(
                                     "llm.output_tokens", self._estimate_tokens(response_text)
                                 )
+
+                            # Empty stream → retry once via non-streaming (same model/client).
+                            # This recovers from transient SSE failures without switching models.
+                            if fail_reason == "empty" and not response_text.strip():
+                                logger.warning(
+                                    "Streaming response empty for model=%s — retrying once non-streaming",
+                                    effective_model,
+                                )
+                                response_text, fail_reason = await _nonstream_with_retries(llm_span)
                     else:
                         # NON-STREAMING MODE: CLI / planning / background tasks.
                         with llm_span_cm as llm_span:
