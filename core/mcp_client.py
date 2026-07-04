@@ -7,6 +7,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 from typing import Any, Dict, List, Optional
 from dataclasses import dataclass, field
 
@@ -207,12 +208,17 @@ class MCPClient:
             logger.error(f"Error calling MCP tool {tool_name}: {e}")
             return None
 
+    @property
+    def _safe_server_name(self):
+        return re.sub(r"[^a-z0-9]+", "_", self.server_name.lower()).strip("_")
+
     def get_tools_for_openai(self) -> List[Dict[str, Any]]:
+        safe = self._safe_server_name
         return [
             {
                 "type": "function",
                 "function": {
-                    "name": f"mcp_{self.server_name}_{tool.name}",
+                    "name": f"mcp_{safe}_{tool.name}",
                     "description": f"[MCP:{self.server_name}] {tool.description}",
                     "parameters": tool.input_schema,
                 },
@@ -241,6 +247,7 @@ class MCPManager:
 
     def __init__(self):
         self.clients: Dict[str, MCPClient] = {}
+        self._safe_name_map: Dict[str, str] = {}
 
     async def add_server(self, server_name: str, command: str, args: List[str], env: Optional[Dict[str, str]] = None) -> bool:
         if server_name in self.clients:
@@ -249,6 +256,7 @@ class MCPManager:
         client = MCPClient(server_name, command, args, env=env)
         if await client.start():
             self.clients[server_name] = client
+            self._safe_name_map[client._safe_server_name] = server_name
             return True
         return False
 
@@ -264,12 +272,21 @@ class MCPManager:
             logger.error(f"Invalid MCP tool name: {tool_name}")
             return json.dumps({"error": f"Invalid MCP tool name: {tool_name}"})
 
-        parts = tool_name[4:].split("_", 1)
-        if len(parts) != 2:
-            logger.error(f"Invalid MCP tool name format: {tool_name}")
-            return json.dumps({"error": f"Invalid format: {tool_name}. Expected: mcp_<server>_<tool>"})
+        # Prefix-scan: find the longest matching safe_server prefix.
+        # split("_", 1) breaks multi-word names like local-mcp → local_mcp.
+        tool_without_prefix = tool_name[4:]   # strip "mcp_"
+        safe_server = None
+        actual_tool_name = None
+        for safe_name in self._safe_name_map:
+            if tool_without_prefix.startswith(safe_name + "_"):
+                safe_server = safe_name
+                actual_tool_name = tool_without_prefix[len(safe_name) + 1:]
+                break
 
-        server_name, actual_tool_name = parts
+        if not safe_server or not actual_tool_name:
+            logger.error(f"Invalid MCP tool name format: {tool_name}. Known servers: {list(self._safe_name_map.keys())}")
+            return json.dumps({"error": f"Invalid format: {tool_name}. Expected: mcp_<server>_<tool>"})
+        server_name = self._safe_name_map.get(safe_server, safe_server)
         if server_name not in self.clients:
             available = list(self.clients.keys())
             logger.error(f"MCP server '{server_name}' not found. Available: {available}")
