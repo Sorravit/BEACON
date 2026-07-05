@@ -123,6 +123,7 @@ from web.helpers import (
 from web.routers.events import _events_producer
 from web.routers import (
     agent_tasks as agent_tasks_router,
+    brainstorm as brainstorm_router,
     chat as chat_router,
     events as events_router,
     sessions as sessions_router,
@@ -235,3 +236,4 @@ app.include_router(chat_router.router)
 app.include_router(events_router.router)
 app.include_router(tasks_router.router)
 app.include_router(agent_tasks_router.router)
+app.include_router(brainstorm_router.router)

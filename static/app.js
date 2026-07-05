@@ -1683,7 +1683,7 @@ document.addEventListener('click', e => {
   // ── Get current session id ────────────────────────────────
   function getSessionId() {
     // Try common globals used by app.js
-    if (typeof currentSessionId !== "undefined" && currentSessionId) return currentSessionId;
+    if (typeof currentSessionId !== 'undefined' && currentSessionId) return currentSessionId;
     if (window.sessionId) return window.sessionId;
     if (window.app && window.app.sessionId) return window.app.sessionId;
     // Try URL param
@@ -1699,7 +1699,7 @@ document.addEventListener('click', e => {
   async function submitAsTask(description) {
     if (!description) return;
 
-    const sessionId = getSessionId();
+    const sessionId = window.__bs_sid = getSessionId();
     appendTaskMessage('user', description, new Date().toISOString());
     const progressEl = appendTaskProgress(description, new Date().toISOString());
 
@@ -1734,7 +1734,7 @@ document.addEventListener('click', e => {
   async function submitAsOrchestration(description) {
     if (!description) return;
 
-    const sessionId = getSessionId();
+    const sessionId = window.__bs_sid = getSessionId();
     appendTaskMessage('user', '\ud83e\udde0 ' + description, new Date().toISOString());
     const progressEl = appendTaskProgress(description, new Date().toISOString());
 
@@ -2285,3 +2285,23 @@ async function recoverActiveTasksFromStorage() {
     }
   }
 }
+
+
+/* ── Brainstorm bridge ─────────────────────────────────────────
+   Exposes internals for brainstorm.js without modifying app logic.
+   ─────────────────────────────────────────────────────────────── */
+Object.defineProperty(window, '_beaconSessionId', {
+  get: function() { return currentSessionId || window.__bs_sid || null; },
+  configurable: true
+});
+window._beaconRenderText = function(text) {
+  if (typeof renderText === 'function') return renderText(text);
+  return text;
+};
+window._beaconGetMessagesEl = function() {
+  // Return the messages container element
+  if (typeof messagesEl !== 'undefined') return messagesEl;
+  return document.getElementById('messages') ||
+         document.querySelector('.messages-container') ||
+         document.querySelector('[id*="messages"]');
+};
