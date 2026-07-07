@@ -250,7 +250,33 @@ function _renderMessageItem(msg) {
     const isNotif = msg.notification === true;
     const b = createMessage('ai', msg.ts);
     b.innerHTML = msg._html || (msg._html = renderMarkdown(msg.content || ''));
-    if (msg.model_label) addModelBadge(b, msg.model_label);
+
+    // ── Brainstorm message: restore dropdown so user can switch answers ──────
+    if (msg.brainstorm && msg.all_answers && Object.keys(msg.all_answers).length > 1) {
+      const bsTs = msg.ts || new Date().toISOString();
+      b.dataset.bsTs = bsTs;
+      const dropWrap = document.createElement('div');
+      b.parentNode && b.parentNode.insertBefore(dropWrap, b.nextSibling);
+      // Use brainstorm.js helper if loaded, otherwise show simple badge
+      if (typeof window._bsBuildDropdown === 'function') {
+        window._bsBuildDropdown(dropWrap, msg.selected_model || msg.winner, msg.all_answers, false, msg.all_labels || {}, bsTs, b);
+      } else {
+        // Fallback: simple badge
+        const badge = document.createElement('div');
+        badge.style.cssText = 'font-size:11px;color:var(--muted);margin-top:2px;padding:2px 6px';
+        const selLabel = (msg.all_labels && msg.all_labels[msg.selected_model]) || msg.brainstorm_model || msg.selected_model || '🏆 Winner';
+        badge.textContent = '🧠 Brainstorm · ' + selLabel;
+        dropWrap.appendChild(badge);
+      }
+    } else if (msg.brainstorm) {
+      // Single model brainstorm — just show badge
+      if (msg.model_label || msg.brainstorm_model) {
+        addModelBadge(b, '🧠 ' + (msg.brainstorm_model || msg.model_label));
+      }
+    } else {
+      if (msg.model_label) addModelBadge(b, msg.model_label);
+    }
+
     if (isNotif) {
       const levelIcon = {alert: '🚨', warning: '⚠️', success: '✅', info: '📋'};
       const icon = levelIcon[msg.level] || '⚙';
@@ -1515,7 +1541,7 @@ document.addEventListener('click', e => {
     toggle.id = 'agent-mode-toggle';
     toggle.type = 'button';
     toggle.title = 'Agent Mode — multi-agent team (research → plan → engineer → verify). Right-click to pick a model per agent.';
-    toggle.innerHTML = '\ud83e\udde0';
+    toggle.innerHTML = "🦾";
     toggle.style.cssText = [
       'width: 44px',
       'height: 44px',
@@ -1581,7 +1607,7 @@ document.addEventListener('click', e => {
       models.map(m => `<option value="${m.id}"${m.id === sel ? ' selected' : ''}>${m.label}</option>`).join('');
 
     modal.innerHTML =
-      '<div style="font-weight:600;font-size:15px;margin-bottom:4px">\ud83e\udde0 Agent Models</div>' +
+      '<div style="font-weight:600;font-size:15px;margin-bottom:4px">🦾 Agent Models</div>' +
       '<div style="color:#94a3b8;font-size:12px;margin-bottom:14px">Pick a model per agent for Orchestrate mode. "Auto" uses the role default from models.yaml.</div>' +
       ORCH_ROLES.map(role =>
         `<div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:10px;gap:10px">` +

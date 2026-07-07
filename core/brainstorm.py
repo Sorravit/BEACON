@@ -3,19 +3,13 @@
 core/brainstorm.py — Multi-model Brainstorm Pipeline
 
 Pipeline phases:
-  1. GENERATE   — all selected models answer independently (parallel)
+  1. GENERATE   — all selected models answer independently (parallel), with chat context
   2. CROSS-CHECK — every model critiques every other model's answer (N²-1)
-  3. PROMOTE    — peer scores elect the best answer (pure peer weight, self-conf as tie-breaker only)
+  3. PROMOTE    — peer scores elect the best answer
   4. STABILISE  — promoted model iteratively merges until Jaccard >= MIN_SIMILARITY_STABLE
-                  or MAX_STABILISE_ROUNDS reached; guards against drift/regression
 
-Review issues addressed:
-  - #2  broken sync-client fallback removed (AsyncOpenAI only, clean path)
-  - #3  scoring/critique phases use temperature=0 for deterministic results
-  - #4  self-confidence is tie-breaker only (0.01 weight), peer score is sole primary
-  - #5  global wall-clock budget (wall_budget secs) aborts the run
-  - #6  stabilise guard: merged answer must not regress below 50% of baseline Jaccard
-  - magic constants centralised in BrainstormConfig
+run_brainstorm() is now an ASYNC GENERATOR that yields event dicts directly.
+No callbacks, no queues, no tasks — just yield.
 """
 
 from __future__ import annotations
@@ -25,7 +19,7 @@ import json
 import re
 import time
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, AsyncIterator, Dict, List, Optional, Tuple
 
 try:
     from web.logging_setup import logger
@@ -34,199 +28,233 @@ except ImportError:
     logger = logging.getLogger(__name__)
 
 
-# ── Configuration (all magic constants live here) ────────────────────────────
+# ── Configuration ─────────────────────────────────────────────────────────────
 
 @dataclass
 class BrainstormConfig:
-    # Phase timeouts (seconds)
-    generate_timeout: float = 180.0
-    crosscheck_timeout: float = 120.0
-    merge_timeout: float = 120.0
-    wall_budget: float = 600.0          # #5: total run cap; 0 = unlimited
-
-    # Stabilisation
-    max_stabilise_rounds: int = 5
+    generate_timeout:    float = 180.0
+    crosscheck_timeout:  float = 120.0
+    merge_timeout:       float = 120.0
+    wall_budget:         float = 600.0
+    max_stabilise_rounds: int  = 5
     min_similarity_stable: float = 0.85
-
-    # Scoring weights — #4: self-conf is NOT a primary weight
-    peer_weight: float = 1.0
-    self_conf_tiebreak: float = 0.01    # tiny nudge for exact-tie breaking only
-
-    # Prompt truncation (chars)
-    answer_truncate: int = 600
-    critique_truncate: int = 400
-    merge_truncate: int = 500
-
-    # Temperature
-    generation_temperature: Optional[float] = None   # inherits config.temperature
-    scoring_temperature: float = 0.0                 # #3: deterministic scoring
-
-    # Concurrency cap
+    peer_weight:         float = 1.0
+    self_conf_tiebreak:  float = 0.01
+    answer_truncate:     int   = 600
+    critique_truncate:   int   = 400
+    merge_truncate:      int   = 500
+    generation_temperature: Optional[float] = None
+    scoring_temperature: float = 0.0
     max_concurrent_models: int = 6
+    max_context_messages: int  = 20
 
 
-# Module-level default (shared across all requests unless overridden)
 BRAINSTORM_CFG = BrainstormConfig()
 
 
-# ── SSE event builder ─────────────────────────────────────────────────────────
+# ── Helpers ───────────────────────────────────────────────────────────────────
 
 def _ev(type_: str, **kw) -> Dict[str, Any]:
     return {"type": type_, **kw}
 
-
-# ── Similarity metric ─────────────────────────────────────────────────────────
-
 def _jaccard(a: str, b: str) -> float:
-    """Token-level Jaccard word-overlap similarity."""
     ta = set(re.findall(r"\w+", a.lower()))
     tb = set(re.findall(r"\w+", b.lower()))
-    if not ta and not tb:
-        return 1.0
-    if not ta or not tb:
-        return 0.0
+    if not ta and not tb: return 1.0
+    if not ta or  not tb: return 0.0
     return len(ta & tb) / len(ta | tb)
 
-
-# ── Score band helper (extracted — no more copy-paste in UI or backend) ───────
-
 def _score_band(pct: float) -> str:
-    if pct >= 70:
-        return "high"
-    if pct >= 40:
-        return "mid"
+    if pct >= 70: return "high"
+    if pct >= 40: return "mid"
     return "low"
 
-
-# ── Per-model provider-aware client factory ───────────────────────────────────
-
 def _make_client(base_client, provider, config):
-    """
-    Return an AsyncOpenAI client scoped to the model's provider.
-    Reuses the shared base_client when the provider endpoint matches
-    to avoid unnecessary connection churn.
-    """
-    from openai import AsyncOpenAI as _AsyncOpenAI
-
+    from openai import AsyncOpenAI as _AO
     if provider is None:
         return base_client
-
-    target_url = provider.resolved_base_url
-    target_key = provider.api_key or config.api_key
-
-    if target_url == config.base_url and target_key == config.api_key:
+    url = provider.resolved_base_url
+    key = provider.api_key or config.api_key
+    if url == config.base_url and key == config.api_key:
         return base_client
-
-    return _AsyncOpenAI(
-        api_key=target_key,
-        base_url=target_url,
-        timeout=None,
-        max_retries=1,
-    )
-
-
-# ── Deadline guard ────────────────────────────────────────────────────────────
+    return _AO(api_key=key, base_url=url, timeout=None, max_retries=1)
 
 def _check_deadline(deadline: float):
-    """Raise TimeoutError if the wall-clock budget has been exhausted. (#5)"""
     if time.monotonic() > deadline:
         raise TimeoutError("Brainstorm wall-clock budget exceeded.")
 
-
-# ── JSON score parser ─────────────────────────────────────────────────────────
-
 def _parse_score(raw: str) -> Dict[str, Any]:
-    """Extract {score, critique} from a model's JSON critique reply."""
     try:
         text = re.sub(r"```(?:json)?|```", "", raw).strip()
         return json.loads(text)
     except Exception:
         m = re.search(r"\b(\d{1,3})\b", raw)
         score = int(m.group(1)) if m else 50
-        score = max(0, min(100, score))
-        return {"score": score, "critique": raw[:200]}
+        return {"score": max(0, min(100, score)), "critique": raw[:200]}
+
+def _build_messages(question: str, context: List[Dict], max_context: int) -> List[Dict]:
+    history = context[-max_context:] if context else []
+    clean = [
+        {"role": m["role"], "content": m["content"]}
+        for m in history
+        if m.get("role") in ("user", "assistant") and m.get("content")
+    ]
+    return clean + [{"role": "user", "content": question}]
 
 
-# ── Low-level LLM call (AsyncOpenAI only — sync fallback removed #2) ─────────
+# ── Low-level LLM call ────────────────────────────────────────────────────────
 
-async def _llm_call(
-    client,
-    model_id: str,
-    messages: List[Dict],
-    temperature: float,
-    max_tokens: int,
-    timeout: float,
-    model_info=None,
-) -> str:
-    params: Dict[str, Any] = {
-        "model": model_id,
-        "messages": messages,
-        "max_tokens": max_tokens,
-    }
+async def _llm_call(client, model_id, messages, temperature, max_tokens, timeout, model_info=None) -> str:
+    params: Dict[str, Any] = {"model": model_id, "messages": messages, "max_tokens": max_tokens}
+    use_max = getattr(model_info, "use_max_completion_tokens", False)
+    no_temp = getattr(model_info, "no_temperature", False)
+    is_ext  = getattr(model_info, "extended_thinking", False)
+    if is_ext:
+        params["max_tokens"] = max(max_tokens, 4096)
+        params["temperature"] = 1
+    else:
+        if use_max:
+            params.pop("max_tokens", None)
+            params["max_completion_tokens"] = max_tokens
+        if not no_temp:
+            params["temperature"] = temperature
+    try:
+        resp = await asyncio.wait_for(client.chat.completions.create(**params), timeout=timeout)
+        return (resp.choices[0].message.content or "").strip()
+    except asyncio.TimeoutError:
+        raise TimeoutError(f"Model {model_id} timed out after {timeout}s")
+    except Exception as e:
+        err = str(e)
+        if "budget_tokens" in err or "thinking" in err:
+            retry = {k: v for k, v in params.items() if k != "thinking"}
+            retry["max_tokens"] = 4096
+            retry.pop("max_completion_tokens", None)
+            try:
+                resp2 = await asyncio.wait_for(client.chat.completions.create(**retry), timeout=timeout)
+                return (resp2.choices[0].message.content or "").strip()
+            except Exception as e2:
+                raise RuntimeError(f"{model_id} failed (retry): {e2}") from e2
+        raise
 
-    use_max_completion = getattr(model_info, "use_max_completion_tokens", False)
+
+# ── Streaming LLM call — returns (answer, token_list) ────────────────────────
+
+async def _llm_stream_collect(client, model_id, messages, temperature, max_tokens, timeout, model_info=None):
+    """
+    Streams from the model and yields tokens one by one.
+    This is a real async generator so callers can yield tokens upstream.
+    """
+    is_ext  = getattr(model_info, "extended_thinking", False)
+    use_max = getattr(model_info, "use_max_completion_tokens", False)
     no_temp = getattr(model_info, "no_temperature", False)
 
-    if use_max_completion:
+    if is_ext:
+        # Extended thinking: batch call then simulate streaming
+        full = await _llm_call(client, model_id, messages, temperature, max_tokens, timeout, model_info)
+        for i in range(0, len(full), 30):
+            yield full[i:i+30]
+            await asyncio.sleep(0)
+        return
+
+    params: Dict[str, Any] = {
+        "model": model_id, "messages": messages,
+        "max_tokens": max_tokens, "stream": True,
+    }
+    if use_max:
         params.pop("max_tokens", None)
         params["max_completion_tokens"] = max_tokens
     if not no_temp:
         params["temperature"] = temperature
 
     try:
-        resp = await asyncio.wait_for(
-            client.chat.completions.create(**params),
-            timeout=timeout,
-        )
-        return (resp.choices[0].message.content or "").strip()
-    except asyncio.TimeoutError:
-        raise TimeoutError(f"Model {model_id} timed out after {timeout}s")
+        stream = await asyncio.wait_for(client.chat.completions.create(**params), timeout=timeout)
+        async for chunk in stream:
+            delta = chunk.choices[0].delta.content if chunk.choices else None
+            if delta:
+                yield delta
+    except Exception as e:
+        err = str(e)
+        if "budget_tokens" in err or "thinking" in err or "stream" in err.lower():
+            logger.warning("_llm_stream_collect [%s]: falling back to batch", model_id)
+            full = await _llm_call(client, model_id, messages, temperature, max_tokens, timeout, model_info)
+            for i in range(0, len(full), 30):
+                yield full[i:i+30]
+                await asyncio.sleep(0)
+        else:
+            raise
 
 
-# ── Phase 1: Generate ─────────────────────────────────────────────────────────
+# ── Phase 1: Generate (async generator) ──────────────────────────────────────
 
 async def _phase_generate(
     question: str,
+    context: List[Dict],
     model_ids: List[str],
-    client,
-    config,
+    client, config,
     bs_cfg: BrainstormConfig,
-    emit: Callable,
     deadline: float,
-) -> Dict[str, str]:
-    """Ask every model the question in parallel. Returns {model_id: answer}."""
-    sem = asyncio.Semaphore(bs_cfg.max_concurrent_models)
+) -> AsyncIterator:
+    """
+    Runs all models in parallel. Yields events as they arrive using an asyncio.Queue
+    internally (within this function only — no cross-boundary queue issues).
+    Returns final answers dict via the queue sentinel.
+    """
+    messages = _build_messages(question, context, bs_cfg.max_context_messages)
+    sem      = asyncio.Semaphore(bs_cfg.max_concurrent_models)
+    queue: asyncio.Queue = asyncio.Queue()
+    answers: Dict[str, str] = {}
 
-    async def _one(mid: str) -> Tuple[str, str]:
+    async def _one(mid: str):
         async with sem:
             _check_deadline(deadline)
             model_info = config.models.get(mid)
-            provider = config.models.get_provider(mid)
-            _client = _make_client(client, provider, config)
+            provider   = config.models.get_provider(mid)
+            _client    = _make_client(client, provider, config)
             temp = (
                 bs_cfg.generation_temperature
                 if bs_cfg.generation_temperature is not None
                 else config.temperature
             )
+            await queue.put(_ev("bs_generating", model_id=mid))
             try:
-                answer = await _llm_call(
-                    _client, mid,
-                    [{"role": "user", "content": question}],
-                    temperature=temp,
-                    max_tokens=min(config.max_tokens, 2048),
-                    timeout=bs_cfg.generate_timeout,
-                    model_info=model_info,
-                )
-                emit(_ev("bs_generated", model=mid, answer=answer))
-                return mid, answer
+                tokens = []
+                async for tok in _llm_stream_collect(
+                    _client, mid, messages, temp,
+                    min(config.max_tokens, 2048),
+                    bs_cfg.generate_timeout, model_info
+                ):
+                    tokens.append(tok)
+                    await queue.put(_ev("bs_token", model_id=mid, token=tok))
+                answer = "".join(tokens)
+                answers[mid] = answer
+                await queue.put(_ev("bs_generated", model_id=mid, answer=answer))
             except Exception as e:
                 err = str(e)[:200]
                 logger.warning("brainstorm generate failed [%s]: %s", mid, err)
-                emit(_ev("bs_generated", model=mid, answer="", error=err))
-                return mid, ""
+                await queue.put(_ev("bs_generated", model_id=mid, answer="", error=err))
 
-    results = await asyncio.gather(*[asyncio.create_task(_one(m)) for m in model_ids])
-    return {mid: ans for mid, ans in results if ans}
+    # Launch all tasks
+    tasks = [asyncio.create_task(_one(m)) for m in model_ids]
+
+    # Drain queue as tasks produce events, finish when all tasks done
+    pending = len(tasks)
+    done_tasks = set()
+
+    async def _wait_all():
+        await asyncio.gather(*tasks, return_exceptions=True)
+        await queue.put(None)  # sentinel
+
+    watcher = asyncio.create_task(_wait_all())
+
+    while True:
+        event = await queue.get()
+        if event is None:
+            break
+        yield event
+
+    await watcher
+    # Store answers on queue for caller — use a special event
+    yield _ev("_answers", answers=answers)
 
 
 # ── Phase 2: Cross-check ─────────────────────────────────────────────────────
@@ -234,117 +262,89 @@ async def _phase_generate(
 async def _phase_crosscheck(
     question: str,
     answers: Dict[str, str],
-    client,
-    config,
+    client, config,
     bs_cfg: BrainstormConfig,
-    emit: Callable,
     deadline: float,
-) -> Dict[str, Dict[str, float]]:
-    """
-    Each model critiques every other model's answer.
-    Uses temperature=0 for deterministic, comparable scores. (#3)
-    Returns scores[reviewer][reviewee] = 0-100.
-    """
+) -> AsyncIterator:
     model_ids = list(answers.keys())
     if len(model_ids) < 2:
-        mid = model_ids[0]
-        return {mid: {mid: 100.0}} if model_ids else {}
+        mid = model_ids[0] if model_ids else ""
+        scores = {mid: {mid: 100.0}} if mid else {}
+        yield _ev("_scores", scores=scores)
+        return
 
-    sem = asyncio.Semaphore(bs_cfg.max_concurrent_models)
+    sem    = asyncio.Semaphore(bs_cfg.max_concurrent_models)
+    queue: asyncio.Queue = asyncio.Queue()
     scores: Dict[str, Dict[str, float]] = {m: {} for m in model_ids}
 
     async def _critique(reviewer: str, reviewee: str):
         async with sem:
             _check_deadline(deadline)
-            ans_snippet = answers[reviewee][: bs_cfg.answer_truncate]
-            prompt = (
-                f"Question: {question}\n\n"
-                f"Answer to evaluate:\n{ans_snippet}\n\n"
-                "Rate this answer 0-100 on: accuracy, completeness, clarity.\n"
-                'Reply with ONLY a JSON object: {"score": <integer 0-100>, "critique": "<one sentence>"}'
+            snippet = answers[reviewee][:bs_cfg.answer_truncate]
+            prompt  = (
+                f"Question: {question}\n\nAnswer to evaluate:\n{snippet}\n\n"
+                "Rate this answer 0-100 on accuracy, completeness, clarity.\n"
+                'Reply ONLY with JSON: {"score": <0-100>, "critique": "<one sentence>"}'
             )
             model_info = config.models.get(reviewer)
-            provider = config.models.get_provider(reviewer)
-            _client = _make_client(client, provider, config)
+            provider   = config.models.get_provider(reviewer)
+            _client    = _make_client(client, provider, config)
             try:
                 raw = await _llm_call(
                     _client, reviewer,
                     [{"role": "user", "content": prompt}],
-                    temperature=bs_cfg.scoring_temperature,  # #3
-                    max_tokens=200,
+                    temperature=bs_cfg.scoring_temperature,
+                    max_tokens=300,
                     timeout=bs_cfg.crosscheck_timeout,
                     model_info=model_info,
                 )
-                parsed = _parse_score(raw)
+                parsed    = _parse_score(raw)
                 score_val = float(max(0, min(100, parsed.get("score", 50))))
-                critique_text = str(parsed.get("critique", ""))[:bs_cfg.critique_truncate]
+                critique  = str(parsed.get("critique", ""))[:bs_cfg.critique_truncate]
                 scores[reviewer][reviewee] = score_val
-                emit(_ev(
+                await queue.put(_ev(
                     "bs_crosscheck",
-                    reviewer=reviewer,
-                    reviewee=reviewee,
-                    score=score_val,
-                    critique=critique_text,
+                    reviewer=reviewer, reviewee=reviewee,
+                    score=score_val, band=_score_band(score_val),
+                    critique=critique,
                 ))
             except Exception as e:
                 logger.warning("crosscheck failed [%s->%s]: %s", reviewer, reviewee, e)
                 scores[reviewer][reviewee] = 50.0
 
-    pairs = [
-        (r, e)
-        for r in model_ids
-        for e in model_ids
-        if r != e
-    ]
-    await asyncio.gather(*[asyncio.create_task(_critique(r, e)) for r, e in pairs])
-    return scores
+    pairs = [(r, e) for r in model_ids for e in model_ids if r != e]
+
+    async def _wait_all():
+        await asyncio.gather(*[asyncio.create_task(_critique(r, e)) for r, e in pairs], return_exceptions=True)
+        await queue.put(None)
+
+    watcher = asyncio.create_task(_wait_all())
+    while True:
+        event = await queue.get()
+        if event is None:
+            break
+        yield event
+    await watcher
+    yield _ev("_scores", scores=scores)
 
 
 # ── Phase 3: Promote ─────────────────────────────────────────────────────────
 
-def _phase_promote(
-    answers: Dict[str, str],
-    scores: Dict[str, Dict[str, float]],
-    bs_cfg: BrainstormConfig,
-    emit: Callable,
-) -> str:
-    """
-    Elect the best model by pure peer score. (#4)
-    self_conf_tiebreak (0.01) only breaks exact ties — not a primary weight.
-    """
+def _promote(answers, scores, bs_cfg):
     model_ids = list(answers.keys())
-    model_scores: Dict[str, float] = {}
-
+    model_scores = {}
     for mid in model_ids:
-        peer_scores = [
-            scores[reviewer][mid]
-            for reviewer in scores
-            if reviewer != mid and mid in scores[reviewer]
-        ]
-        peer_avg = sum(peer_scores) / len(peer_scores) if peer_scores else 50.0
-
-        # Self-confidence proxy: average score this model gave to others
-        self_given = [
-            scores[mid][other]
-            for other in scores.get(mid, {})
-            if other != mid
-        ]
-        self_conf = sum(self_given) / len(self_given) if self_given else 50.0
-
-        # #4: peer_weight=1.0, self_conf_tiebreak=0.01
-        model_scores[mid] = bs_cfg.peer_weight * peer_avg + bs_cfg.self_conf_tiebreak * self_conf
-
+        peer = [scores[r][mid] for r in scores if r != mid and mid in scores[r]]
+        peer_avg = sum(peer) / len(peer) if peer else 50.0
+        self_sc  = [scores[mid][o] for o in scores.get(mid, {}) if o != mid]
+        self_avg = sum(self_sc) / len(self_sc) if self_sc else 50.0
+        model_scores[mid] = bs_cfg.peer_weight * peer_avg + bs_cfg.self_conf_tiebreak * self_avg
     promoted = max(model_scores, key=lambda m: model_scores[m])
-
     score_details = {
-        mid: {
-            "score": round(model_scores[mid], 1),
-            "band": _score_band(model_scores[mid]),
-        }
+        mid: {"score": round(model_scores[mid], 1), "band": _score_band(model_scores[mid])}
         for mid in model_ids
     }
-    emit(_ev("bs_promoted", winner=promoted, scores=score_details))
-    return promoted
+    return promoted, score_details
 
 
 # ── Phase 4: Stabilise ────────────────────────────────────────────────────────
@@ -354,57 +354,41 @@ async def _phase_stabilise(
     answers: Dict[str, str],
     scores: Dict[str, Dict[str, float]],
     promoted: str,
-    client,
-    config,
+    client, config,
     bs_cfg: BrainstormConfig,
-    emit: Callable,
     deadline: float,
-) -> str:
-    """
-    Promoted model iteratively merges all answers until Jaccard >= threshold.
-    Drift guard (#6): reject a merge if it drops below 50% of baseline similarity.
-    """
-    model_ids = list(answers.keys())
-    current = answers[promoted]
+) -> AsyncIterator:
+    model_ids    = list(answers.keys())
+    current      = answers[promoted]
     baseline_sim = 1.0
 
     for round_num in range(1, bs_cfg.max_stabilise_rounds + 1):
         _check_deadline(deadline)
-
-        peer_summaries: List[str] = []
+        summaries = []
         for mid in model_ids:
-            peer_sc = [
-                scores[r][mid]
-                for r in scores
-                if r != mid and mid in scores[r]
-            ]
+            peer_sc  = [scores[r][mid] for r in scores if r != mid and mid in scores[r]]
             peer_avg = sum(peer_sc) / len(peer_sc) if peer_sc else 50.0
-            snippet = answers[mid][: bs_cfg.merge_truncate]
-            peer_summaries.append(
-                f"[Model: {mid} | Peer score: {peer_avg:.0f}/100]\n{snippet}"
-            )
-
-        context = "\n\n---\n\n".join(peer_summaries)
-        current_snippet = current[: bs_cfg.answer_truncate]
+            summaries.append(f"[{mid} | score {peer_avg:.0f}/100]\n{answers[mid][:bs_cfg.merge_truncate]}")
 
         prompt = (
             f"Question: {question}\n\n"
-            f"Current best answer:\n{current_snippet}\n\n"
-            f"Other models' answers with peer scores:\n{context}\n\n"
-            "Synthesise the single best answer by combining the strongest points "
-            "from all answers above. Be concise and complete. "
-            "Output ONLY the improved answer — no preamble, no commentary."
+            f"Current best answer:\n{current[:bs_cfg.answer_truncate]}\n\n"
+            f"Other models' answers:\n" + "\n\n---\n\n".join(summaries) + "\n\n"
+            "Synthesise the single best answer combining the strongest points. "
+            "Be concise and complete. Output ONLY the improved answer."
         )
-
         model_info = config.models.get(promoted)
-        provider = config.models.get_provider(promoted)
-        _client = _make_client(client, provider, config)
-
+        provider   = config.models.get_provider(promoted)
+        _client    = _make_client(client, provider, config)
         try:
             merged = await _llm_call(
                 _client, promoted,
                 [{"role": "user", "content": prompt}],
-                temperature=(bs_cfg.generation_temperature if bs_cfg.generation_temperature is not None else config.temperature),
+                temperature=(
+                    bs_cfg.generation_temperature
+                    if bs_cfg.generation_temperature is not None
+                    else config.temperature
+                ),
                 max_tokens=min(config.max_tokens, 2048),
                 timeout=bs_cfg.merge_timeout,
                 model_info=model_info,
@@ -413,95 +397,109 @@ async def _phase_stabilise(
             logger.warning("stabilise merge failed round %d: %s", round_num, e)
             break
 
-        sim = _jaccard(current, merged)
+        sim    = _jaccard(current, merged)
+        stable = sim >= bs_cfg.min_similarity_stable
 
-        # #6: Drift guard — reject if similarity drops sharply vs baseline
         if round_num > 1 and sim < baseline_sim * 0.5:
-            logger.info(
-                "brainstorm: rejecting merge round %d (sim=%.3f < guard=%.3f)",
-                round_num, sim, baseline_sim * 0.5,
-            )
-            emit(_ev("bs_stabilise", round=round_num, similarity=round(sim, 3),
-                     stable=False, rejected=True))
+            logger.info("brainstorm: rejecting merge round %d (drift)", round_num)
+            yield _ev("bs_stabilise", round=round_num, similarity=round(sim, 3),
+                      stable=False, rejected=True, winner=promoted)
             break
 
-        current = merged
+        current      = merged
         baseline_sim = max(baseline_sim, sim)
-
-        stable = sim >= bs_cfg.min_similarity_stable
-        emit(_ev("bs_stabilise", round=round_num, similarity=round(sim, 3), stable=stable))
-
+        yield _ev("bs_stabilise", round=round_num, similarity=round(sim, 3),
+                  stable=stable, winner=promoted)
         if stable:
             break
 
-    return current
+    yield _ev("_final", answer=current)
 
 
-# ── Main pipeline entry point ─────────────────────────────────────────────────
+# ── Main pipeline — ASYNC GENERATOR ──────────────────────────────────────────
 
 async def run_brainstorm(
-    question: str,
-    model_ids: List[str],
+    question:   str,
+    model_ids:  List[str],
     client,
     config,
-    emit: Callable[[Dict], None],
-    bs_cfg: BrainstormConfig = BRAINSTORM_CFG,
-) -> str:
+    context:    List[Dict] = None,
+    bs_cfg:     BrainstormConfig = BRAINSTORM_CFG,
+) -> AsyncIterator[Dict]:
     """
-    Execute the full brainstorm pipeline. `emit` is called synchronously
-    with each SSE event dict. Returns the final synthesised answer.
+    Async generator — yields SSE event dicts as they are produced.
+    Router simply does:  async for evt in run_brainstorm(...): yield json.dumps(evt)
+    No callbacks, no queues, no tasks at the boundary.
     """
-    t_start = time.monotonic()
-    deadline = (t_start + bs_cfg.wall_budget) if bs_cfg.wall_budget > 0 else float("inf")
+    context  = context or []
+    t_start  = time.monotonic()
+    deadline = t_start + bs_cfg.wall_budget if bs_cfg.wall_budget > 0 else float("inf")
 
-    emit(_ev("bs_start", models=model_ids, question=question))
+    yield _ev("bs_start", models=model_ids, question=question)
 
-    # Phase 1
-    emit(_ev("bs_phase", phase="generate"))
+    # ── Phase 1: Generate ──────────────────────────────────────────────────
+    yield _ev("bs_phase", phase="generate")
+    answers: Dict[str, str] = {}
     try:
-        answers = await _phase_generate(question, model_ids, client, config, bs_cfg, emit, deadline)
+        async for evt in _phase_generate(question, context, model_ids, client, config, bs_cfg, deadline):
+            if evt.get("type") == "_answers":
+                answers = evt["answers"]
+            else:
+                yield evt
     except TimeoutError as e:
-        emit(_ev("bs_error", message=str(e)))
-        return ""
+        yield _ev("bs_error", message=str(e))
+        return
 
     if not answers:
-        emit(_ev("bs_error", message="All models failed to generate an answer."))
-        return ""
+        yield _ev("bs_error", message="All models failed to generate an answer.")
+        return
 
-    # Single-model fast-path
+    # Single-model fast path
     if len(answers) == 1:
         only_model, only_answer = next(iter(answers.items()))
-        emit(_ev("bs_promoted", winner=only_model,
-                 scores={only_model: {"score": 100.0, "band": "high"}}))
-        emit(_ev("bs_done", answer=only_answer, winner=only_model,
-                 elapsed=round(time.monotonic() - t_start, 1)))
-        return only_answer
+        yield _ev("bs_promoted", winner=only_model,
+                  scores={only_model: {"score": 100.0, "band": "high"}})
+        yield _ev("bs_done",
+                  answer=only_answer, winner=only_model,
+                  all_answers=answers,
+                  elapsed=round(time.monotonic() - t_start, 1))
+        return
 
-    # Phase 2
-    emit(_ev("bs_phase", phase="crosscheck"))
+    # ── Phase 2: Cross-check ───────────────────────────────────────────────
+    yield _ev("bs_phase", phase="crosscheck")
+    scores: Dict[str, Dict[str, float]] = {}
     try:
-        scores = await _phase_crosscheck(question, answers, client, config, bs_cfg, emit, deadline)
+        async for evt in _phase_crosscheck(question, answers, client, config, bs_cfg, deadline):
+            if evt.get("type") == "_scores":
+                scores = evt["scores"]
+            else:
+                yield evt
     except TimeoutError as e:
-        emit(_ev("bs_error", message=str(e)))
-        return ""
+        yield _ev("bs_error", message=str(e))
+        return
 
-    # Phase 3
-    emit(_ev("bs_phase", phase="promote"))
-    promoted = _phase_promote(answers, scores, bs_cfg, emit)
+    # ── Phase 3: Promote ───────────────────────────────────────────────────
+    yield _ev("bs_phase", phase="promote")
+    promoted, score_details = _promote(answers, scores, bs_cfg)
+    yield _ev("bs_promoted", winner=promoted, scores=score_details)
 
-    # Phase 4
-    emit(_ev("bs_phase", phase="stabilise"))
+    # ── Phase 4: Stabilise ─────────────────────────────────────────────────
+    yield _ev("bs_phase", phase="stabilise")
+    final_answer = answers[promoted]
     try:
-        final_answer = await _phase_stabilise(
+        async for evt in _phase_stabilise(
             question, answers, scores, promoted,
-            client, config, bs_cfg, emit, deadline,
-        )
-    except TimeoutError as e:
-        # Return the promoted answer as fallback if stabilise hits budget
-        logger.warning("brainstorm stabilise budget exceeded: %s", e)
-        final_answer = answers[promoted]
-        emit(_ev("bs_stabilise", round=0, similarity=1.0, stable=True, rejected=False))
+            client, config, bs_cfg, deadline,
+        ):
+            if evt.get("type") == "_final":
+                final_answer = evt["answer"]
+            else:
+                yield evt
+    except TimeoutError:
+        logger.warning("brainstorm: stabilise budget exceeded")
 
-    elapsed = round(time.monotonic() - t_start, 1)
-    emit(_ev("bs_done", answer=final_answer, winner=promoted, elapsed=elapsed))
-    return final_answer
+    yield _ev("bs_done",
+              answer=final_answer,
+              winner=promoted,
+              all_answers=answers,
+              elapsed=round(time.monotonic() - t_start, 1))

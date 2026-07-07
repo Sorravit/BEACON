@@ -74,9 +74,6 @@
           <span class="btn-label">⚙ Tasks</span><span class="btn-icon-only">⚙</span>
           <span class="badge" id="tasks-badge"></span>
         </button>
-        <button class="btn-icon bs-open-btn" id="bs-open-btn" onclick="openBrainstorm()" title="Brainstorm mode">
-          <span class="btn-label">🧠 Brainstorm</span><span class="btn-icon-only">🧠</span>
-        </button>
         <button class="btn-icon" onclick="clearChat()" title="Clear conversation">
           <span class="btn-label">🗑 Clear</span><span class="btn-icon-only">🗑</span>
         </button>
@@ -172,53 +169,6 @@
 
 <script src="/static/app.js"></script>
 
-
-  <!-- ── Brainstorm Panel ──────────────────────────────────────── -->
-  <div id="bs-overlay" class="bs-overlay" role="dialog" aria-modal="true" aria-label="Brainstorm mode">
-  <div class="bs-panel">
-    <!-- Header -->
-    <div class="bs-header">
-      <span class="bs-title">🧠 Brainstorm</span>
-      <button id="bs-close-btn" class="bs-icon-btn" aria-label="Close brainstorm">✕</button>
-    </div>
-
-    <!-- Warning bar (hidden by default) -->
-    <div id="bs-warning-bar" class="bs-warning-bar" style="display:none"></div>
-
-    <!-- Model selector -->
-    <div class="bs-model-section">
-      <div class="bs-model-header">
-        <span class="bs-section-label">Models</span>
-        <div class="bs-model-controls">
-          <button id="bs-sel-all"  class="bs-ctrl-btn">✓ All</button>
-          <button id="bs-sel-none" class="bs-ctrl-btn">✕ None</button>
-          <span   id="bs-sel-count" class="bs-sel-count">All models</span>
-        </div>
-      </div>
-      <div id="bs-model-list" class="bs-model-list" role="group" aria-label="Select models"></div>
-    </div>
-
-    <!-- Progress log -->
-    <div class="bs-progress-section">
-      <div class="bs-section-label">Live Progress</div>
-      <div id="bs-progress-grid" class="bs-progress-grid"></div>
-    </div>
-
-    <!-- Status bar -->
-    <div id="bs-status-bar" class="bs-status bs-status-info">Ready — select models and ask a question</div>
-
-    <!-- Input area -->
-    <div class="bs-input-area">
-      <textarea id="bs-input" class="bs-input" rows="3"
-        placeholder="Ask a question for all models to brainstorm together…"
-        aria-label="Brainstorm question"></textarea>
-      <div class="bs-input-btns">
-        <button id="bs-stop-btn" class="bs-btn bs-btn-stop" style="display:none" aria-label="Stop brainstorm">⏹ Stop</button>
-        <button id="bs-send-btn" class="bs-btn bs-btn-send" aria-label="Send brainstorm">▶ Send</button>
-      </div>
-    </div>
-  </div>
-</div>
 
   <script src="/static/brainstorm.js"></script>
 </body>
