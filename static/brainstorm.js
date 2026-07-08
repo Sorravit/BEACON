@@ -367,12 +367,10 @@
         lastWinner = winner;
         allAnswers  = allAns;
         if (answer && winner && !allAnswers[winner]) allAnswers[winner] = answer;
-        liveStatus('✓ Done! Best: ' + escHtml(getModelName(winner)), 'ok');
-        setTimeout(function() {
-          showLive(false);
-          autoCommitAnswer(winner, answer);
-          setRunning(false);
-        }, 800);
+        liveStatus('✓ Done! Best: ' + escHtml(getModelName(winner)) + ' — select an answer below', 'ok');
+        setRunning(false);
+        // Show compare panel instead of auto-committing immediately
+        setTimeout(function() { showComparePanel(); }, 400);
         break;
       }
       case 'bs_warning': liveStatus('⚠ ' + (evt.message||''), 'warn'); break;
@@ -380,6 +378,113 @@
       case 'bs_error': liveStatus('Error: ' + (evt.message||'unknown'), 'error'); setRunning(false); break;
       default: console.log('[brainstorm] unhandled:', evt.type);
     }
+  }
+
+  /* --- Compare Panel --- */
+  var comparePanel = null;
+
+  function showComparePanel() {
+    if (comparePanel) comparePanel.remove();
+    var modelIds = Object.keys(allAnswers);
+    if (!modelIds.length) { autoCommitAnswer(lastWinner, allAnswers[lastWinner] || ''); return; }
+
+    // Sort: winner first
+    modelIds.sort(function(a,b){ return a===lastWinner?-1:b===lastWinner?1:0; });
+
+    var panel = document.createElement('div');
+    panel.id = 'bs-compare-panel';
+    panel.style.cssText = 'background:#0a0f1a;border-top:2px solid #63b3ed;flex-shrink:0;display:flex;flex-direction:column;max-height:55vh;overflow:hidden;z-index:20';
+
+    // Header
+    var hdr = document.createElement('div');
+    hdr.style.cssText = 'display:flex;align-items:center;justify-content:space-between;padding:8px 14px;background:#0f1119;border-bottom:1px solid #2e3144;flex-shrink:0';
+    hdr.innerHTML = '<span style="font-size:12px;font-weight:600;color:#e2e8f0">📊 Compare all answers — click a card to select, then use it</span>'
+      + '<div style="display:flex;gap:8px">'
+      + '<button id="bscp-use-btn" style="background:#63b3ed;color:#000;border:none;border-radius:6px;padding:5px 14px;font-size:12px;font-weight:700;cursor:pointer">✓ Use selected</button>'
+      + '<button id="bscp-dismiss-btn" style="background:#1e2130;color:#94a3b8;border:1px solid #2e3144;border-radius:6px;padding:5px 10px;font-size:12px;cursor:pointer">✕</button>'
+      + '</div>';
+    panel.appendChild(hdr);
+
+    // Cards grid
+    var grid = document.createElement('div');
+    grid.style.cssText = 'display:flex;flex-direction:row;gap:10px;padding:10px 14px;overflow-x:auto;overflow-y:hidden;flex:1';
+
+    var selectedCompareMid = lastWinner;
+
+    modelIds.forEach(function(id) {
+      var ans = allAnswers[id];
+      var rawAnswer = (typeof ans === 'object' && ans !== null) ? (ans.answer || '') : (ans || '');
+      var score = (typeof ans === 'object' && ans !== null) ? ans.score : null;
+      var label = getModelName(id);
+      var isWin = id === lastWinner;
+      var pct = score != null ? (score <= 1 ? Math.round(score*100) : Math.round(score)) : null;
+      var scoreColor = pct != null ? (pct>=70?'#10b981':pct>=40?'#f59e0b':'#ef4444') : '#64748b';
+
+      var card = document.createElement('div');
+      card.dataset.mid = id;
+      card.style.cssText = 'flex:0 0 300px;max-width:340px;display:flex;flex-direction:column;background:#13151f;border:2px solid '+(isWin?'#f59e0b':'#2e3144')+';border-radius:10px;cursor:pointer;transition:border-color .15s,box-shadow .15s;overflow:hidden';
+      if (id === selectedCompareMid) card.style.borderColor = '#63b3ed';
+
+      var cardHdr = document.createElement('div');
+      cardHdr.style.cssText = 'display:flex;align-items:center;gap:6px;padding:7px 10px;background:#1a1d27;flex-shrink:0;flex-wrap:wrap';
+      cardHdr.innerHTML = '<span style="font-size:12px;font-weight:600;color:#e2e8f0;flex:1">' + escHtml(label) + '</span>'
+        + (isWin ? '<span style="background:#d97706;color:#000;font-size:10px;font-weight:700;padding:2px 6px;border-radius:4px">🏆 Winner</span>' : '')
+        + (pct != null ? '<span style="font-size:11px;font-weight:700;color:'+scoreColor+'">'+pct+'%</span>' : '');
+
+      var cardBody = document.createElement('div');
+      cardBody.style.cssText = 'flex:1;padding:8px 10px;font-size:12px;color:#94a3b8;overflow-y:auto;max-height:280px;line-height:1.6;white-space:pre-wrap;word-break:break-word';
+      cardBody.textContent = rawAnswer || '(no answer)';
+
+      card.appendChild(cardHdr);
+      card.appendChild(cardBody);
+
+      card.addEventListener('click', function() {
+        selectedCompareMid = id;
+        grid.querySelectorAll('[data-mid]').forEach(function(c) {
+          c.style.borderColor = c.dataset.mid === lastWinner ? '#f59e0b' : '#2e3144';
+          c.style.boxShadow = '';
+        });
+        card.style.borderColor = '#63b3ed';
+        card.style.boxShadow = '0 0 0 3px rgba(99,179,237,.25)';
+      });
+
+      if (id === selectedCompareMid) {
+        card.style.boxShadow = '0 0 0 3px rgba(99,179,237,.25)';
+      }
+
+      grid.appendChild(card);
+    });
+
+    panel.appendChild(grid);
+
+    // Wire buttons
+    panel.querySelector('#bscp-use-btn').addEventListener('click', function() {
+      var rawAnswer = allAnswers[selectedCompareMid];
+      var finalAnswer = (typeof rawAnswer === 'object' && rawAnswer !== null) ? (rawAnswer.answer || '') : (rawAnswer || '');
+      hideComparePanel();
+      autoCommitAnswer(selectedCompareMid, finalAnswer);
+    });
+    panel.querySelector('#bscp-dismiss-btn').addEventListener('click', function() {
+      var rawAnswer = allAnswers[lastWinner];
+      var finalAnswer = (typeof rawAnswer === 'object' && rawAnswer !== null) ? (rawAnswer.answer || '') : (rawAnswer || '');
+      hideComparePanel();
+      autoCommitAnswer(lastWinner, finalAnswer);
+    });
+
+    // Insert before live panel
+    var livePanel = document.getElementById('bs-live-panel');
+    if (livePanel && livePanel.parentNode) {
+      livePanel.parentNode.insertBefore(panel, livePanel);
+    } else {
+      var inputArea = getInputArea();
+      if (inputArea && inputArea.parentNode) inputArea.parentNode.insertBefore(panel, inputArea);
+    }
+    comparePanel = panel;
+    panel.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  }
+
+  function hideComparePanel() {
+    if (comparePanel) { comparePanel.remove(); comparePanel = null; }
   }
 
   /* --- Auto-commit + Change Answer --- */
