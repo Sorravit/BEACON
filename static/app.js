@@ -28,6 +28,9 @@ let _currentReader   = null;   // active SSE reader so we can cancel client-side
 let _currentSessionEmpty = true; // true when current session has no messages yet
 // Selected chat model (persisted). null → let the backend use its default.
 let currentModel     = localStorage.getItem('beacon_model') || null;
+// Temporary chat mode: when true, the turn is NOT saved to history and NO
+// learning happens. Persisted so the choice survives reloads.
+let temporaryChat    = localStorage.getItem('beacon_temporary') === '1';
 let availableModels  = [];     // [{id,label,description,...}] from GET /models
 // Per-conversation active agent task tracking: sessionId → { taskId, progressEl, done }
 const activeTaskByConversation = new Map();
@@ -876,6 +879,37 @@ async function clearChat(){
   messagesEl.appendChild(es);showToast('Conversation cleared');
 }
 
+// ── Temporary (incognito) chat toggle ─────────────────────────────────────────
+// When active, each turn is sent with temporary:true so the backend does NOT
+// persist the exchange to history and disables all learning for that turn.
+function applyTemporaryChatUI(){
+  const btn=document.getElementById('temp-btn');
+  if(btn){
+    btn.classList.toggle('active',temporaryChat);
+    btn.setAttribute('aria-pressed',temporaryChat?'true':'false');
+    const lbl=btn.querySelector('.btn-label');
+    if(lbl)lbl.textContent=temporaryChat?'🕶 Temporary · ON':'🕶 Temporary · OFF';
+    btn.title=temporaryChat
+      ? 'Temporary chat is ON — nothing is saved and no learning happens. Click to turn off.'
+      : 'Temporary chat is OFF — messages are saved normally. Click to turn on.';
+  }
+  document.body.classList.toggle('temporary-mode',temporaryChat);
+  if(textarea){
+    textarea.placeholder=temporaryChat
+      ? '🕶 Temporary chat — nothing is saved, no learning… (Enter to send)'
+      : 'Ask me anything… (Enter to send, Shift+Enter for new line)';
+  }
+}
+
+function toggleTemporaryChat(){
+  temporaryChat=!temporaryChat;
+  try{ localStorage.setItem('beacon_temporary', temporaryChat?'1':'0'); }catch(e){}
+  applyTemporaryChatUI();
+  showToast(temporaryChat
+    ? '🕶 Temporary chat ON — nothing saved, no learning'
+    : 'Temporary chat OFF');
+}
+
 // ── Model picker ──────────────────────────────────────────────────────────────
 // Populate the header model dropdown from GET /models and persist the choice.
 async function loadModels(){
@@ -1024,7 +1058,7 @@ async function sendMessage(){
   }
 
   try{
-    const resp=await fetch('/chat/stream',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({message:fullText||text,session_id:currentSessionId,model:currentModel})});
+    const resp=await fetch('/chat/stream',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({message:fullText||text,session_id:currentSessionId,model:currentModel,temporary:temporaryChat})});
     if(!resp.ok)throw new Error('HTTP '+resp.status);
     const reader=resp.body.getReader();_currentReader=reader;const dec=new TextDecoder();let buf='';
     while(true){
@@ -1067,6 +1101,8 @@ async function sendMessage(){
             }
           }catch(e){}
           flushStreamingElement(tn, renderMarkdown(acc));
+          // Update timestamp to when message FINISHED streaming (not when it started)
+          (function(){ const tsEl = ab.parentNode && ab.parentNode.querySelector('.msg-ts'); if(tsEl){ const now=new Date().toISOString(); tsEl.textContent=fmtTs(now); tsEl.dataset.ts=now; } })();
           tBo.classList.remove('open');
           tIc.innerHTML=steps>0?'<span style="color:var(--green);font-size:13px">\u2713</span>':'<span style="color:var(--muted);font-size:13px">\u2014</span>';
           tLb.textContent=steps>0?('\u2699 '+steps+' step'+(steps>1?'s':'')+' completed'):'\u2699 No tools used';
@@ -1077,6 +1113,8 @@ async function sendMessage(){
           flashTabTitle("✅ Big's AI replied");
         }else if(ev.type==='stopped'){
           flushStreamingElement(tn, acc ? renderMarkdown(acc) : '');
+          // Update timestamp to when message was stopped
+          (function(){ const tsEl = ab.parentNode && ab.parentNode.querySelector('.msg-ts'); if(tsEl){ const now=new Date().toISOString(); tsEl.textContent=fmtTs(now); tsEl.dataset.ts=now; } })();
           tBo.classList.remove('open');
           tIc.innerHTML='<span style="color:var(--yellow);font-size:13px">\u23F9</span>';
           tLb.textContent='\u2699 Stopped by user after '+steps+' step'+(steps!==1?'s':'');
@@ -1464,6 +1502,7 @@ window.addEventListener('load',async()=>{
     textarea.focus();
     initEventStream();
     await loadModels();
+    applyTemporaryChatUI();
     await loadSessions();
     // Check for ?session= URL param
     const urlParams = new URLSearchParams(window.location.search);
@@ -1852,6 +1891,7 @@ document.addEventListener('click', e => {
   async function streamTaskEvents(taskId, progressEl) {
     if (taskEventSource) { taskEventSource.close(); taskEventSource = null; }
 
+    let _taskFinalReceived = false;
     const ctrl = new AbortController();
     taskEventSource = { close: () => ctrl.abort() };
 
@@ -1999,6 +2039,7 @@ document.addEventListener('click', e => {
             }
 
             case 'task_completed': {
+              _taskFinalReceived = true;
               // Format duration if available
               let durationStr = '';
               if (ev.duration_seconds != null) {
@@ -2035,6 +2076,7 @@ document.addEventListener('click', e => {
             }
 
             case 'task_failed':
+              _taskFinalReceived = true;
               updateProgress(progressEl, `\u274c Task failed: ${ev.error || 'unknown error'}`, 'failed');
               taskEventSource = null;
               activeTaskId = null;
@@ -2049,6 +2091,7 @@ document.addEventListener('click', e => {
               return;
 
             case 'task_cancelled':
+              _taskFinalReceived = true;
               updateProgress(progressEl, '\u23f9 ' + (ev.error || 'Cancelled by user'), 'failed');
               // Clear any pending question state — the agent is gone.
               _waitingForTaskAnswer = false;
@@ -2068,18 +2111,97 @@ document.addEventListener('click', e => {
               return;
 
             case 'stream_done':
+              // Bug 1 fix: stream_done means the server finished writing events.
+              // Only close cleanly if we already received task_completed/failed/cancelled.
+              // If not, poll the backend once to get the final status.
               taskEventSource = null;
               hideStopAgentBtn(progressEl);
+              if (!_taskFinalReceived) {
+                // Backend finished streaming but we missed the final event —
+                // fetch the task status directly and show the result.
+                try {
+                  const statusResp = await fetch(`/agent/task/${taskId}`);
+                  if (statusResp.ok) {
+                    const st = await statusResp.json();
+                    if (st.status === 'completed' && st.result) {
+                      updateProgress(progressEl, '✅ Task completed', 'completed');
+                      appendTaskMessage('assistant', st.result, new Date().toISOString());
+                      activeTaskByConversation.forEach((rec, sid) => {
+                        if (rec.taskId === taskId) {
+                          rec.done = true;
+                          try { localStorage.removeItem('activeTask_' + sid); } catch(e) {}
+                        }
+                      });
+                    } else if (st.status === 'failed') {
+                      updateProgress(progressEl, '❌ Task failed', 'failed');
+                      activeTaskByConversation.forEach((rec, sid) => {
+                        if (rec.taskId === taskId) {
+                          rec.done = true;
+                          try { localStorage.removeItem('activeTask_' + sid); } catch(e) {}
+                        }
+                      });
+                    } else if (!st.done) {
+                      // Task still running — reconnect
+                      await _reconnectTaskStream(taskId, progressEl);
+                    }
+                  }
+                } catch(e) { /* ignore */ }
+              }
               return;
           }
         }
       }
     } catch (err) {
       if (err.name !== 'AbortError') {
-        updateProgress(progressEl, `\u274c Connection error: ${err.message}`, 'failed');
+        // Bug 2 fix: on connection drop, retry up to 3 times with backoff
+        // instead of showing a dead "Connection error" state.
+        const retryCount = (progressEl._taskRetries || 0) + 1;
+        progressEl._taskRetries = retryCount;
+        if (retryCount <= 3) {
+          updateProgress(progressEl,
+            `⚠️ Connection lost — reconnecting (${retryCount}/3)…`, 'executing');
+          await new Promise(r => setTimeout(r, retryCount * 1500));
+          await _reconnectTaskStream(taskId, progressEl);
+        } else {
+          updateProgress(progressEl,
+            `❌ Connection error after 3 retries: ${err.message}`, 'failed');
+          taskEventSource = null;
+          activeTaskByConversation.forEach((rec, sid) => {
+            if (rec.taskId === taskId) {
+              rec.done = true;
+              try { localStorage.removeItem('activeTask_' + sid); } catch(e) {}
+            }
+          });
+        }
       }
       taskEventSource = null;
     }
+  }
+
+  // ── Bug 2 helper: reconnect to a running task stream ─────────────────────
+  async function _reconnectTaskStream(taskId, progressEl) {
+    // Check backend first — if task is done, just poll for final status
+    try {
+      const st = await (await fetch(`/agent/task/${taskId}`)).json();
+      if (st.done) {
+        if (st.status === 'completed' && st.result) {
+          updateProgress(progressEl, '✅ Task completed', 'completed');
+          appendTaskMessage('assistant', st.result, new Date().toISOString());
+        } else if (st.status === 'failed') {
+          updateProgress(progressEl, '❌ Task failed', 'failed');
+        }
+        activeTaskByConversation.forEach((rec, sid) => {
+          if (rec.taskId === taskId) {
+            rec.done = true;
+            try { localStorage.removeItem('activeTask_' + sid); } catch(e) {}
+          }
+        });
+        hideStopAgentBtn(progressEl);
+        return;
+      }
+    } catch(e) { /* continue to reconnect */ }
+    // Task still running — re-attach stream
+    streamTaskEvents(taskId, progressEl);
   }
 
   // ── DOM helpers ───────────────────────────────────────────
@@ -2100,7 +2222,7 @@ document.addEventListener('click', e => {
     if (!container) return;
 
     const el = document.createElement('div');
-    el.className = role === 'user' ? 'message user-message' : 'message assistant-message';
+    el.className = role === 'user' ? 'msg user' : 'msg assistant';
     el.style.cssText = [
       'padding: 10px 16px',
       'margin: 6px 0',

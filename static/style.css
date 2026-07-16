@@ -20,6 +20,18 @@ header{display:flex;align-items:center;justify-content:space-between;padding:14p
 .header-right{display:flex;gap:8px;align-items:center}
 .btn-icon{background:var(--surface2);border:1px solid var(--border);border-radius:8px;color:var(--muted);cursor:pointer;padding:7px 12px;font-size:13px;transition:all .15s;display:flex;align-items:center;gap:5px}
 .btn-icon:hover{background:var(--border);color:var(--text)}
+/* Temporary (incognito) chat toggle ─────────────────────────────────────────
+   Make the ON vs OFF state unmistakable: OFF is dim with a hollow dot and a
+   dashed outline; ON is a solid purple pill with a glowing filled dot. */
+.temp-btn{border-style:dashed;opacity:.85}
+.temp-btn .temp-dot{width:9px;height:9px;border-radius:50%;border:1.5px solid currentColor;background:transparent;flex:0 0 auto;transition:all .15s}
+.temp-btn:hover{opacity:1}
+.temp-btn.active{background:#6d28d9;border-style:solid;border-color:#a78bfa;color:#fff;opacity:1;font-weight:600;box-shadow:0 0 0 2px rgba(124,58,237,.35)}
+.temp-btn.active:hover{background:#7c3aed;color:#fff}
+.temp-btn.active .temp-dot{background:#f5f3ff;border-color:#f5f3ff;box-shadow:0 0 6px 1px #c4b5fd;animation:tempPulse 1.6s ease-in-out infinite}
+@keyframes tempPulse{0%,100%{box-shadow:0 0 4px 0 #c4b5fd}50%{box-shadow:0 0 9px 2px #c4b5fd}}
+body.temporary-mode .input-area{box-shadow:inset 0 2px 0 0 #7c3aed}
+body.temporary-mode .status-bar::after{content:'🕶 Temporary — nothing saved';margin-left:auto;color:#a78bfa;font-size:12px;font-weight:600}
 .model-select{background:var(--surface2);border:1px solid var(--border);border-radius:8px;color:var(--text);cursor:pointer;padding:7px 10px;font-size:13px;max-width:200px;transition:all .15s;font-family:var(--font)}
 .model-select:hover{border-color:var(--accent)}
 .model-select:focus{outline:none;border-color:var(--accent)}

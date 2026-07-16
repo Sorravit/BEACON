@@ -47,7 +47,7 @@ from core.agent.stream_filter import _ToolMarkupStreamFilter
 class ResponseMixin:
     """Mixin methods for AIAgent (see module docstring)."""
 
-    async def get_response(self, user_input: str, conversation: Optional[List[Dict]] = None, tools: Optional["ToolManager"] = None, token_callback=None, model: Optional[str] = None) -> Optional[str]:
+    async def get_response(self, user_input: str, conversation: Optional[List[Dict]] = None, tools: Optional["ToolManager"] = None, token_callback=None, model: Optional[str] = None, ephemeral: bool = False) -> Optional[str]:
         """
         Get AI response with prompt-based tool execution loop (Cline/Roo style).
         
@@ -59,6 +59,10 @@ class ResponseMixin:
                    concurrent requests never share or mutate the agent's tool reference.
             model: Optional model id override for this call. Resolved against the
                    curated registry; invalid ids fall back to the chat default.
+            ephemeral: When True this is a temporary/incognito turn — ALL learning is
+                   disabled (no personal-fact extraction, no research-memory writes,
+                   no auto-memory worker submissions). The turn still answers normally
+                   and may read existing memory, but writes nothing back.
             
         Returns:
             Optional[str]: AI response or None if error occurred
@@ -158,7 +162,9 @@ class ResponseMixin:
                             pass
                 conv.append({"role": "assistant", "content": _skill_out})
                 # Phase 2 / auto-memory: also learn from skill dispatches
-                if self.memory_worker is None:
+                if ephemeral:
+                    logger.info("[AutoMemory] ephemeral turn — skipping skill-dispatch learning")
+                elif self.memory_worker is None:
                     logger.warning(
                         "[AutoMemory] memory_worker is None — skipping"
                         " _auto_memory_extract for this turn (skill-dispatch path)"
@@ -171,7 +177,7 @@ class ResponseMixin:
             # END SKILL DISPATCH
 
             # --- Vector memory: detect and store personal facts from user input ---
-            if self.memory_available and self.vector_memory:
+            if not ephemeral and self.memory_available and self.vector_memory:
                 await self._extract_and_store_facts(user_input)
 
             # --- Vector memory: inject relevant context as prefix (capped size) ---
@@ -477,7 +483,7 @@ class ResponseMixin:
                         print(f"\033[96m  📤 Result: {result_preview}\033[0m")
 
                         # --- Store tool result in vector memory ---
-                        if self.memory_available and self.vector_memory:
+                        if not ephemeral and self.memory_available and self.vector_memory:
                             query_hint = str(list(tool_args.values())[0]) if tool_args else tool_name
                             await self.vector_memory.store_research(
                                 tool_name=tool_name,
@@ -542,7 +548,9 @@ class ResponseMixin:
                     final_text = clean
                     conv.append({"role": "assistant", "content": final_text})
                     # Phase 2 / auto-memory: submit to durable worker queue
-                    if self.memory_worker is None:
+                    if ephemeral:
+                        logger.info("[AutoMemory] ephemeral turn — skipping auto-memory submission")
+                    elif self.memory_worker is None:
                         logger.warning(
                             "[AutoMemory] memory_worker is None — skipping"
                             " _auto_memory_extract for this turn (response path)"

@@ -27,6 +27,12 @@ _shared_agent = None
 # ── Session store ─────────────────────────────────────────────────────────────
 _sessions: Dict[str, dict] = {}
 
+# ── Ephemeral (temporary chat) context ────────────────────────────────────────
+# In-memory-only conversation buffer for temporary turns, keyed by session_id.
+# These messages give temporary chats continuity WITHIN a session but are never
+# persisted to disk and never used for learning. Cleared on chat clear / restart.
+_ephemeral: Dict[str, list] = {}
+
 # ── Per-session background state ──────────────────────────────────────────────
 _bg: Dict[str, dict] = {}
 

@@ -202,8 +202,14 @@ def _rotate_bg_logs():
 
 # ── Conversation builder ──────────────────────────────────────────────────────
 
-def _build_conversation(agent, session_id: str) -> list:
-    """Build a fresh conversation list for this session (stateless per-request)."""
+def _build_conversation(agent, session_id: str, include_ephemeral: bool = False) -> list:
+    """Build a fresh conversation list for this session (stateless per-request).
+
+    When ``include_ephemeral`` is True (a temporary/incognito turn) the session's
+    in-memory-only ephemeral buffer is appended after the persisted history so
+    temporary turns keep continuity with earlier temporary turns — without ever
+    reading those messages back from disk.
+    """
     s = state._sessions.get(session_id)
     conv = []
 
@@ -214,6 +220,16 @@ def _build_conversation(agent, session_id: str) -> list:
 
     if s:
         for msg in s["messages"]:
+            role = msg.get("role")
+            content = msg.get("content", "")
+            if role in ("user", "assistant"):
+                conv.append({"role": role, "content": content})
+
+    # Temporary turns also see prior temporary turns (in-memory only). Non-
+    # temporary turns intentionally ignore this buffer so ephemeral content
+    # never leaks into a persisted conversation.
+    if include_ephemeral:
+        for msg in state._ephemeral.get(session_id, []):
             role = msg.get("role")
             content = msg.get("content", "")
             if role in ("user", "assistant"):

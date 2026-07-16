@@ -9,6 +9,10 @@ class ChatRequest(BaseModel):
     message: str
     session_id: str
     model: Optional[str] = None
+    # Temporary/incognito turn: when True the exchange is NOT persisted to the
+    # session history and NO learning (fact extraction, research memory, auto
+    # memory) is performed for this turn.
+    temporary: bool = False
 
 
 class RenameRequest(BaseModel):

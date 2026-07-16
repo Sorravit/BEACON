@@ -56,7 +56,9 @@ async def chat_stream(req: ChatRequest):
     bg["trim_offset"] = 0
     bg["done_event"] = asyncio.Event()
     bg["activity"] = ""
-    bg["task"] = asyncio.create_task(_run_agent_bg(req.message, sid, agent, model=req.model))
+    bg["task"] = asyncio.create_task(
+        _run_agent_bg(req.message, sid, agent, model=req.model, temporary=req.temporary)
+    )
 
     return StreamingResponse(
         _reconnect_stream(sid),
@@ -110,15 +112,21 @@ async def chat_clear(req: ChatRequest):
         s["updated_at"] = datetime.now().isoformat()
         await _save_session_async(sid)   # immediate for clear
     state._bg.pop(sid, None)
+    state._ephemeral.pop(sid, None)  # drop in-memory temporary context too
     return {"status": "cleared", "session_id": sid}
 
 
 # ── Background agent task ─────────────────────────────────────────────────────
 
-async def _run_agent_bg(user_input: str, session_id: str, agent, model: Optional[str] = None):
+async def _run_agent_bg(user_input: str, session_id: str, agent, model: Optional[str] = None, temporary: bool = False):
     """
     Run the agent completely decoupled from any HTTP connection.
     Each call gets its own ToolManager and conversation list.
+
+    When ``temporary`` is True this is an ephemeral/incognito turn: the user and
+    assistant messages are NOT written to the session history (nothing is
+    persisted to disk) and all learning (fact extraction, research memory, auto
+    memory worker) is disabled for the turn.
     """
     bg = state._bg_state(session_id)
     s = state._sessions.get(session_id)
@@ -147,9 +155,19 @@ async def _run_agent_bg(user_input: str, session_id: str, agent, model: Optional
     # once when it appends it internally).  On message 2+ the old order
     # produced a duplicate user→user tail that caused silent LLM rejections
     # and session hangs with no server-side log output.
-    conversation = _build_conversation(agent, session_id)
+    conversation = _build_conversation(agent, session_id, include_ephemeral=temporary)
 
-    if s is not None:
+    if temporary:
+        # In-memory-only: record the user message so the NEXT temporary turn has
+        # continuity. Never persisted to disk, never used for learning.
+        eph = state._ephemeral.setdefault(session_id, [])
+        already = any(
+            m.get("role") == "user" and m.get("content") == user_input
+            for m in eph[-2:]
+        )
+        if not already:
+            eph.append({"role": "user", "content": user_input})
+    elif s is not None:
         now = datetime.now().isoformat()
         already_saved = any(
             m.get("role") == "user" and m.get("content") == user_input
@@ -195,6 +213,9 @@ async def _run_agent_bg(user_input: str, session_id: str, agent, model: Optional
         )
         await per_request_tools.initialize()
         per_request_tools.session_id = session_id
+        # Temporary/incognito turn: refuse memory-writing tools (e.g. memory_add_fact)
+        # so nothing from this session is persisted to long-term memory.
+        per_request_tools.ephemeral = temporary
 
         original_execute = per_request_tools.execute_tool
 
@@ -258,7 +279,7 @@ async def _run_agent_bg(user_input: str, session_id: str, agent, model: Optional
                 if token:
                     _streamed["any"] = True
                 _emit({"type": "token", "content": token})
-            response = await agent.get_response(user_input, conversation=conversation, tools=per_request_tools, token_callback=_token_cb, model=model)
+            response = await agent.get_response(user_input, conversation=conversation, tools=per_request_tools, token_callback=_token_cb, model=model, ephemeral=temporary)
             # ── Skill indicator Path-1: agent.py keyword dispatch ──
             _dispatched = getattr(agent, "_last_dispatched_skill", "")
             if _dispatched:
@@ -291,7 +312,13 @@ async def _run_agent_bg(user_input: str, session_id: str, agent, model: Optional
         if content and not _streamed["any"]:
             _emit({"type": "token", "content": content})
 
-        if s is not None:
+        if temporary:
+            # In-memory-only assistant turn — keeps temporary-chat continuity
+            # without touching disk or learning.
+            state._ephemeral.setdefault(session_id, []).append(
+                {"role": "assistant", "content": content}
+            )
+        elif s is not None:
             now = datetime.now().isoformat()
             s["messages"].append({"role": "assistant", "content": content, "ts": now,
                                    "model": resolved_model, "model_label": model_label})
@@ -302,12 +329,13 @@ async def _run_agent_bg(user_input: str, session_id: str, agent, model: Optional
 
         _elapsed = _tmod.perf_counter() - _t0_sess
         logger.info(
-            "■ chat turn DONE [session=%s] %.1fs · %d chars · %d tool call(s)",
+            "■ chat turn DONE [session=%s] %.1fs · %d chars · %d tool call(s)%s",
             _sid8, _elapsed, len(content), _turn_stats["tools"],
+            " (temporary — not saved)" if temporary else "",
         )
 
         # Generate smart title after first exchange (fire-and-forget)
-        if s is not None and not s.get("manually_named"):
+        if s is not None and not temporary and not s.get("manually_named"):
             user_msgs = [m for m in s["messages"] if m["role"] == "user"]
             if len(user_msgs) == 1:
                 asyncio.create_task(

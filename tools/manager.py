@@ -60,6 +60,13 @@ class ToolManager(
 ):
     """Manages all agent tools, split by domain modules."""
 
+    # Tools that WRITE durable, long-term memory. These are blocked when the
+    # manager is in ephemeral (temporary chat) mode so a session the user marked
+    # as "nothing saved" never persists new memory — even via an explicit call.
+    # Read tools (memory_list_facts) and delete/cleanup tools are intentionally
+    # NOT blocked: they leave no lasting trace of the temporary conversation.
+    _EPHEMERAL_BLOCKED_TOOLS = frozenset({"memory_add_fact"})
+
     def __init__(self, vector_memory=None, mcp_manager=None, shared_browser=None,
                  skill_manager=None, shared_context=None):
         self.tools: List[Dict[str, Any]] = []
@@ -77,6 +84,8 @@ class ToolManager(
         self.mcp_manager = mcp_manager
         self.skill_manager = skill_manager
         self.session_id: str = str(uuid.uuid4())
+        # Temporary/incognito turn: when True, memory-writing tools are refused.
+        self.ephemeral: bool = False
 
     async def initialize(self):
         try:
@@ -168,6 +177,19 @@ class ToolManager(
         t0 = time.perf_counter()
 
         async def _run():
+            # Temporary/incognito turn: refuse memory-writing tools so nothing
+            # from this session is persisted to long-term memory.
+            if self.ephemeral and name in self._EPHEMERAL_BLOCKED_TOOLS:
+                logger.info("[Temporary] blocked memory-writing tool '%s' in ephemeral turn", name)
+                return json.dumps({
+                    "error": "temporary_chat",
+                    "message": (
+                        f"'{name}' is disabled in temporary chat — nothing is saved to "
+                        "long-term memory in this mode. Turn off temporary chat first if "
+                        "you want to remember this."
+                    ),
+                })
+
             if name not in self.tool_handlers:
                 if self.mcp_manager:
                     result = await self.mcp_manager.call_tool(name, args)

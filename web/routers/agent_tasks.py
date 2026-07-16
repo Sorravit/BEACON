@@ -145,7 +145,17 @@ async def agent_submit_task(req: AgentTaskRequest):
             state._agent_tasks[task_id]["done"] = True
         finally:
             buf = state._agent_tasks[task_id]["event_buf"]
-            if not buf or buf[-1].get("type") != "stream_done": buf.append({"type": "stream_done", "task_id": task_id})
+            # Bug 4 fix: only append stream_done AFTER a terminal event exists.
+            # Appending it unconditionally caused a race where stream_done reached
+            # the client before task_completed, silently cutting off the task UI.
+            _terminal_types = {"task_completed", "task_failed", "task_cancelled"}
+            _has_terminal = any(e.get("type") in _terminal_types for e in buf)
+            if not _has_terminal:
+                # No terminal event — mark as failed so UI doesn't hang
+                buf.append({"type": "task_failed", "task_id": task_id,
+                            "error": "Task ended without a result"})
+            if not buf or buf[-1].get("type") != "stream_done":
+                buf.append({"type": "stream_done", "task_id": task_id})
             state._agent_tasks[task_id]["done"] = True
             # Phase 9: schedule eviction after 10 minutes
             asyncio.create_task(_evict_task_later(task_id, delay=600))
@@ -374,6 +384,12 @@ async def agent_orchestrate(req: OrchestrateRequest):
                 except Exception:
                     pass
             buf = state._agent_tasks[task_id]["event_buf"]
+            # Bug 4 fix: guard against stream_done arriving before task_completed
+            _terminal_types = {"task_completed", "task_failed", "task_cancelled"}
+            _has_terminal = any(e.get("type") in _terminal_types for e in buf)
+            if not _has_terminal:
+                buf.append({"type": "task_failed", "task_id": task_id,
+                            "error": "Task ended without a result"})
             if not buf or buf[-1].get("type") != "stream_done":
                 buf.append({"type": "stream_done", "task_id": task_id})
             state._agent_tasks[task_id]["done"] = True
