@@ -42,6 +42,7 @@ from core.agent.runtime import (
     MCP_CONFIG_FILE,
 )
 from core.agent.stream_filter import _ToolMarkupStreamFilter
+from core.response_cleaner import clean_response as _heal_response
 
 
 class ResponseMixin:
@@ -521,15 +522,16 @@ class ResponseMixin:
                     # Compute the clean (tool-markup-free) text once; it is the
                     # canonical value we stream, save, learn from, and return so
                     # raw tool XML never reaches the chat, history, or memory.
-                    clean = re.sub(
+                    # Strip tool-call markup then run full XML self-healing
+                    _stripped = re.sub(
                         r'<tool[_-]use>.*?</(?:tool[_-](?:use|invoke|call)|use)>',
                         '', response_text, flags=re.DOTALL,
-                    ).strip()
-                    # Empty-after-strip: the model emitted only a tool block that
-                    # _parse_tool_calls could not parse. Fall back to raw text so
-                    # the user sees something instead of "no response".
+                    )
+                    clean = _heal_response(_stripped)
+                    # Empty-after-strip: do not fall back to raw text because it
+                    # can contain tool markup or hidden reasoning.
                     if not clean:
-                        clean = response_text.strip() or (
+                        clean = (
                             "⚠️ The model returned only a malformed tool call "
                             "and no readable text. Please try again."
                         )
@@ -574,4 +576,3 @@ class ResponseMixin:
             if conv and conv[-1]["role"] == "user":
                 conv.pop()
             raise  # Re-raise so web_app.py can surface it to the frontend
-

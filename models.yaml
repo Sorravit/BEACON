@@ -107,16 +107,6 @@ models:
   #    label: Salesforce-1
   #    provider: ibm_ica
 
-  # --- Local (Ollama) ---
-  # Only appears in model picker when local_ollama enabled: true
-  # Set OLLAMA_ENABLED=true + OLLAMA_BASE_URL in .env to activate
-  - id: huihui_ai/Qwen3.6-abliterated:27b
-    label: Qwen3 27B (Local)
-    context: 262144
-    description: Local Ollama model. Private, no data leaves the network.
-    provider: local_ollama
-    tags: [ local, private ]
-
   # --- Embeddings (not for chat) ---
   # global/scribeflow/embeddings — embeddings only, excluded from chat model list
 
