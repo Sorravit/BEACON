@@ -972,3 +972,57 @@ textarea::placeholder{color:var(--muted)}
 }
 .bsc-audit-card { background: rgba(255,255,255,0.04); border: 1px solid var(--border,#333); border-radius: 8px; padding: 8px; font-size: 0.74rem; }
 .bsc-audit-name { font-weight: 600; margin-bottom: 6px; color: var(--text-primary,#ddd); }
+
+/* ═══════════════════════════════════════════════════════════════════════════ */
+/* Inline generated images (ComfyUI / image tools)                            */
+/* Images are served from BEACON's /images/ route and displayed inline in     */
+/* the chat bubble — any device on the LAN can view them.                     */
+/* ═══════════════════════════════════════════════════════════════════════════ */
+
+.inline-image-wrap {
+  margin: 10px 0;
+  display: block;
+  line-height: 0;
+}
+
+.inline-image {
+  max-width: min(100%, 512px);
+  max-height: 512px;
+  width: auto;
+  height: auto;
+  border-radius: 10px;
+  box-shadow: 0 4px 20px rgba(0, 0, 0, 0.4);
+  cursor: pointer;
+  display: block;
+  transition: transform 0.15s ease, box-shadow 0.15s ease;
+  background: rgba(255,255,255,0.05);  /* placeholder while loading */
+}
+
+.inline-image:hover {
+  transform: scale(1.02);
+  box-shadow: 0 6px 28px rgba(0, 0, 0, 0.55);
+}
+
+.img-error {
+  color: #f87171;
+  font-size: 0.82em;
+  font-style: italic;
+  padding: 4px 0;
+  display: block;
+  line-height: 1.4;
+}
+
+.img-loading {
+  color: #a0aec0;
+  font-size: 0.82em;
+  font-style: italic;
+  padding: 4px 0;
+  display: block;
+  line-height: 1.4;
+  animation: pulse 1.2s ease-in-out infinite;
+}
+
+@keyframes pulse {
+  0%, 100% { opacity: 1; }
+  50%       { opacity: 0.4; }
+}

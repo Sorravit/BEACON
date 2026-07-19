@@ -405,8 +405,34 @@ function copyCode(btn) {
 }
 
 function renderMarkdown(text) {
+  // ── Images: ![alt](url) → clickable <img> rendered inline in chat ─────────
+  // Must run BEFORE HTML escaping so the URL isn't mangled.
+  // Images are served from BEACON's /images/ static route so any device
+  // on the LAN can load them. Click opens full-size in a new tab.
+  text = text.replace(/!\[([^\]]*)\]\(([^)]+)\)/g, function(_, alt, url) {
+    var safeAlt = (alt || 'Generated image').replace(/"/g, '&quot;');
+    var safeUrl = url.replace(/"/g, '&quot;');
+    return (
+      '<div class="inline-image-wrap">' +
+      '<img src="' + safeUrl + '" alt="' + safeAlt + '" ' +
+      'class="inline-image" loading="lazy" ' +
+      'onclick="window.open(this.src,\'_blank\')" ' +
+      'onload="var s=this.parentNode.querySelector(\'.img-loading\');if(s)s.remove();" ' +
+      'onerror="(function(i){if(!i.dataset.r)i.dataset.r=0;if(parseInt(i.dataset.r)<30){i.dataset.r=parseInt(i.dataset.r)+1;var w=i.closest(\'.inline-image-wrap\');if(!w.querySelector(\'.img-loading\')){var s=document.createElement(\'span\');s.className=\'img-loading\';s.textContent=\'⏳ Generating\u2026\';w.appendChild(s);}setTimeout(function(){i.src=i.src.split(\'?\')[0]+\'?t=\'+Date.now();},2000);}else{var e=i.closest(\'.inline-image-wrap\').querySelector(\'.img-loading\');if(e)e.remove();}})(this)" ' +
+      'title="Click to open full size" />' +
+      '</div>'
+    );
+  });
+  // ── Regular links: [text](url) — must come AFTER image handling ───────────
+  // (handled below via .replace chain)
+
   let html = text
     .replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')
+    // Restore inline-image-wrap divs that were HTML-escaped above
+    .replace(/&lt;div class="inline-image-wrap"&gt;[\s\S]*?&lt;\/div&gt;/g, function(m) {
+      return m
+        .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&').replace(/&quot;/g, '"');
+    })
     .replace(/```(\w*)\n?([\s\S]*?)```/g,(_,lang,code)=>`<pre><button class="copy-btn" onclick="copyCode(this)">Copy</button><code class="lang-${lang}">${code.trim()}</code></pre>`)
     // Markdown tables
     .replace(/^(\|.+\|)\n\|([-| :]+)\|\n((?:\|.+\|\n?)*)/gm, (_, header, sep, rows) => {
@@ -433,7 +459,7 @@ function renderMarkdown(text) {
     .replace(/^---$/gm,'<hr>')
     .replace(/\n\n+/g,'</p><p>')
     .replace(/\n/g,'<br>');
-  if (!/^<(h[1-6]|ul|ol|pre|blockquote|hr)/.test(html)) html='<p>'+html+'</p>';
+  if (!/^<(h[1-6]|ul|ol|pre|blockquote|hr|div)/.test(html)) html='<p>'+html+'</p>';
   return html;
 }
 

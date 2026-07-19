@@ -39,7 +39,7 @@ async def auth_middleware(request: Request, call_next):
     if not _AUTH_TOKEN:
         return await call_next(request)
     # Always allow health check (used by login page to verify token)
-    skip_paths = ["/health", "/static", "/favicon"]
+    skip_paths = ["/health", "/static", "/images", "/favicon"]
     if any(request.url.path.startswith(p) for p in skip_paths):
         return await call_next(request)
     # Extract token from Authorization header, cookie, or query param

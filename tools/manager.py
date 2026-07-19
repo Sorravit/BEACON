@@ -22,6 +22,7 @@ from tools.memory.memory_tools import MemoryToolsMixin
 from tools.skill.skill_tools import SkillToolsMixin
 from tools.pptx.smart_pptx_tools import SmartPptxToolsMixin
 from tools.web.http_tools import HttpToolsMixin
+from tools.image.comfyui_tools import ComfyUIToolsMixin
 
 logger = logging.getLogger(__name__)
 
@@ -57,6 +58,7 @@ class ToolManager(
     MemoryToolsMixin,
     SkillToolsMixin,
     SmartPptxToolsMixin,
+    ComfyUIToolsMixin,
 ):
     """Manages all agent tools, split by domain modules."""
 
@@ -128,6 +130,11 @@ class ToolManager(
             ("generate_pptx", "Generate a beautiful PowerPoint (.pptx) on any topic using AI. Optionally provide template_pptx path to match brand style (colors, fonts, layouts). Saves to output/ folder. Use when user asks to create slides, a presentation, a PowerPoint, or a deck.", {"topic": "string", "outline": "string", "template_pptx": "string", "output_path": "string", "slide_count": "string"}, self._generate_pptx),
             ("extract_pptx_style", "Inspect an existing .pptx and display its Style DNA: colors, fonts, slide size, logo positions. Use when user wants to see the style of a template before generating new slides.", {"pptx_path": "string"}, self._extract_pptx_style),
             ("load_skill", "Loads the full instruction body of an installed skill by name. Call this BEFORE acting on a task that matches a skill, then follow the returned instructions.", {"name": "string"}, self._load_skill),
+            ("comfyui_check_job", "Check the status of a ComfyUI image generation job submitted with comfyui_generate_image. Poll every ~10 seconds until status is completed or failed. When done, the PNG is auto-downloaded to output/.", {"prompt_id": "string"}, self._comfyui_check_job),
+            ("comfyui_list_models", "List all Stable Diffusion checkpoint models available in ComfyUI. Call this when user asks what models are available for image generation.", {}, self._comfyui_list_models),
+            ("comfyui_generate_image", "Generate an image using Stable Diffusion via the local ComfyUI instance (192.168.1.176:8188). Use when user asks to generate, draw, create, or imagine an image. Saves PNG to output/ folder. 'model' sets the UNET/diffusion model (e.g. z_image_turbo_bf16.safetensors). Call comfyui_list_models first to see available UNETLoader models.", {"prompt": "string", "negative_prompt": "string", "model": "string", "width": "string", "height": "string", "steps": "string", "cfg": "string", "seed": "string", "sampler": "string", "scheduler": "string", "output_path": "string"}, self._comfyui_generate_image),
+            ("comfyui_get_queue_status", "Check ComfyUI job queue - how many images are currently generating or pending.", {}, self._comfyui_get_queue_status),
+            ("comfyui_system_stats", "Get hardware stats from the ComfyUI host (GPU/MPS VRAM, RAM, ComfyUI version).", {}, self._comfyui_system_stats),
         ]
 
         for name, desc, params, handler in tools_config:

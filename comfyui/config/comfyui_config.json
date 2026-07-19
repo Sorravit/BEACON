@@ -1,0 +1,43 @@
+{
+  "default_workflow": "workflows/default_workflow.json",
+  "workflow_name": "Text to Image (Z-Image-Turbo)",
+  "workflow_id": "9ae6082b-c7f4-433c-9971-7a8f65a3ea65",
+  "output_dir": "output/",
+  "output_prefix": "z-image-turbo",
+  "models": {
+    "unet": {
+      "name": "z_image_turbo_bf16.safetensors",
+      "directory": "diffusion_models",
+      "url": "https://huggingface.co/Comfy-Org/z_image_turbo/resolve/main/split_files/diffusion_models/z_image_turbo_bf16.safetensors"
+    },
+    "clip": {
+      "name": "qwen_3_4b.safetensors",
+      "type": "lumina2",
+      "directory": "text_encoders",
+      "url": "https://huggingface.co/Comfy-Org/z_image_turbo/resolve/main/split_files/text_encoders/qwen_3_4b.safetensors"
+    },
+    "vae": {
+      "name": "ae.safetensors",
+      "directory": "vae",
+      "url": "https://huggingface.co/Comfy-Org/z_image_turbo/resolve/main/split_files/vae/ae.safetensors"
+    }
+  },
+  "sampler_defaults": {
+    "steps": 8,
+    "cfg": 1,
+    "sampler": "res_multistep",
+    "scheduler": "simple",
+    "seed": "randomize",
+    "width": 1024,
+    "height": 1024,
+    "batch_size": 1
+  },
+  "sampling_notes": {
+    "negative_conditioning": "ConditioningZeroOut - distilled model uses zero tensor, not text negative",
+    "model_sampling": "ModelSamplingAuraFlow with shift=3 - required for Z-Image-Turbo noise schedule",
+    "latent_format": "EmptySD3LatentImage - 16-channel SD3 latent space, NOT standard 4-channel",
+    "cfg_note": "CFG=1 is intentional - turbo/distilled model, guidance is baked in"
+  },
+  "frontend_version": "1.42.15",
+  "renderer": "LG"
+}
