@@ -28,13 +28,20 @@ from web.app import app  # noqa: F401  (re-exported for `web_app:app`)
 
 
 if __name__ == "__main__":
+    import argparse
     import uvicorn
+
+    parser = argparse.ArgumentParser(description="Run BEACON web server")
+    parser.add_argument("--port", type=int, default=8000, help="Port to listen on (default: 8000)")
+    parser.add_argument("--host", type=str, default="0.0.0.0", help="Host to bind to (default: 0.0.0.0)")
+    parser.add_argument("--no-reload", action="store_true", help="Disable auto-reload")
+    args = parser.parse_args()
 
     uvicorn.run(
         "web_app:app",
-        host="0.0.0.0",
-        port=8000,
-        reload=False,
+        host=args.host,
+        port=args.port,
+        reload=not args.no_reload,
         log_level="info",
         # Per-request access logging (GET /events, /tasks, /sessions polling)
         # floods the log and buries real signal. Chat-turn lifecycle logs in

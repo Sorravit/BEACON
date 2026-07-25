@@ -114,6 +114,6 @@ models:
 roles:
   researcher: global/gpt-5.1-chat
   verifier: global/anthropic.claude-sonnet-4-5-20250929-v1:0
-  planner: global/o3-mini
+  planner: global/gpt-5.1-chat
   engineer: global/anthropic.claude-sonnet-4-6
   devops: global/anthropic.claude-sonnet-4-6

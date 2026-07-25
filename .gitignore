@@ -77,3 +77,4 @@ mcp_config.json
 # Weaviate persistent data (bind mount - do not commit)
 data/weaviate/*
 !data/weaviate/.gitkeep
+tmp_capture/
