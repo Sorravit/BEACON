@@ -89,6 +89,12 @@
       <span class="activity-text" id="activity-text"></span>
     </div>
 
+    <div id="task-mode-banner" style="display:none; align-items:center; gap:10px; padding:6px 16px; background:#1a2a1a; border-bottom:1px solid #2a5a2a; font-size:0.85rem;">
+      <span style="color:#4caf50; font-weight:700;">🎯 Task Mode</span>
+      <span id="task-mode-status" style="color:#aaa;">Active</span>
+      <button onclick="toggleTaskMode()" style="margin-left:auto; background:none; border:1px solid #555; color:#aaa; border-radius:4px; padding:2px 10px; cursor:pointer;">Exit</button>
+    </div>
+
     <div class="messages" id="messages">
       <div class="empty-state" id="empty-state">
         <div class="empty-icon">🤖</div>

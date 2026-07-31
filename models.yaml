@@ -37,7 +37,13 @@ providers:
     timeout: 120
     extra:
       think: false                                  # Qwen3 thinking mode off
-
+    context_window_overrides:
+      ornith-35b:latest: 150000
+      hf.co/deepreinforce-ai/Ornith-1.0-35B-GGUF:latest: 150000
+      hotdogs-fable-mtp:latest: 150000
+      llava:7b: 150000
+    vision_models:
+      - llava:7b
 default_provider: ibm_ica
 
 # ── Models ────────────────────────────────────────────────────────────────────

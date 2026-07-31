@@ -6,6 +6,10 @@ _grpc_os.environ.setdefault("GRPC_POLL_STRATEGY", "poll")
 _grpc_os.environ.setdefault("OBJC_DISABLE_INITIALIZE_FORK_SAFETY", "YES")
 _grpc_os.environ.setdefault("GRPC_VERBOSITY", "ERROR")
 # ────────────────────────────────────────────────────────────────────────────
+# ── Load .env FIRST — before any project imports that build ModelRegistry ───
+from dotenv import load_dotenv as _load_dotenv_early
+_load_dotenv_early(dotenv_path=str(__import__('pathlib').Path(__file__).parent.parent / '.env'), override=True)
+# ────────────────────────────────────────────────────────────────────────────
 """
 AI Assistant - Web Application (app factory)
 Serves a chat UI and exposes the AIAgent via FastAPI + SSE streaming.
@@ -65,9 +69,6 @@ from fastapi import FastAPI, Request
 from fastapi.staticfiles import StaticFiles
 
 from main import AIAgent, Config
-
-from dotenv import load_dotenv as _load_dotenv
-_load_dotenv(dotenv_path='/Users/sorravit/sandbox/beacon/.env', override=True)
 
 from web.telemetry import (
     _TELEMETRY_AVAILABLE,

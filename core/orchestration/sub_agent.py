@@ -82,17 +82,33 @@ class SubAgent:
     # -- tool-using execution -------------------------------------------------
 
     async def act(self, instruction: str, context: str = "") -> str:
-        """Run a tool-enabled phase through the shared agent loop."""
+        """Run a tool-enabled phase through the shared agent loop.
+
+        The whole call is bounded by a hard wall-clock timeout so a single
+        stalled ACT step can never hang the orchestration forever (mirrors the
+        guard used by ``_llm`` and ``agent_executor._llm_call``). The ceiling is
+        read from ``ACT_STEP_TIMEOUT`` (seconds); ``0`` disables it.
+        """
+        import os as _os
+
         conv: List[Dict[str, str]] = [{"role": "system", "content": self.role.system_prompt}]
         user = instruction if not context else f"{instruction}\n\nContext:\n{context}"
+
+        _t_raw = float(_os.getenv("ACT_STEP_TIMEOUT", "600"))
+        _timeout = _t_raw if _t_raw > 0 else None  # None = no limit
         try:
-            resp = await self.ai_agent.get_response(
+            coro = self.ai_agent.get_response(
                 user,
                 conversation=conv,
                 tools=self.tools if self.role.uses_tools else None,
                 model=self.model,
             )
+            resp = await (asyncio.wait_for(coro, timeout=_timeout) if _timeout else coro)
             return safe_encode_string(resp or "")
+        except asyncio.TimeoutError:  # pragma: no cover - upstream-dependent
+            logger.error("[%s] act timed out after %.0fs — step skipped",
+                         self.role.key, _timeout)
+            return f"[{self.role.title} timed out after {_timeout:.0f}s — step skipped]"
         except Exception as exc:  # pragma: no cover
             logger.error("[%s] act failed: %s", self.role.key, exc)
             return f"[{self.role.title} error: {exc}]"
