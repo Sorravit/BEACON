@@ -398,9 +398,8 @@
     // Header
     var hdr = document.createElement('div');
     hdr.style.cssText = 'display:flex;align-items:center;justify-content:space-between;padding:8px 14px;background:#0f1119;border-bottom:1px solid #2e3144;flex-shrink:0';
-    hdr.innerHTML = '<span style="font-size:12px;font-weight:600;color:#e2e8f0">📊 Compare all answers — click a card to select, then use it</span>'
+    hdr.innerHTML = '<span style="font-size:12px;font-weight:600;color:#e2e8f0">📊 Compare all answers — click a card to use it</span>'
       + '<div style="display:flex;gap:8px">'
-      + '<button id="bscp-use-btn" style="background:#63b3ed;color:#000;border:none;border-radius:6px;padding:5px 14px;font-size:12px;font-weight:700;cursor:pointer">✓ Use selected</button>'
       + '<button id="bscp-dismiss-btn" style="background:#1e2130;color:#94a3b8;border:1px solid #2e3144;border-radius:6px;padding:5px 10px;font-size:12px;cursor:pointer">✕</button>'
       + '</div>';
     panel.appendChild(hdr);
@@ -439,13 +438,12 @@
       card.appendChild(cardBody);
 
       card.addEventListener('click', function() {
-        selectedCompareMid = id;
-        grid.querySelectorAll('[data-mid]').forEach(function(c) {
-          c.style.borderColor = c.dataset.mid === lastWinner ? '#f59e0b' : '#2e3144';
-          c.style.boxShadow = '';
-        });
-        card.style.borderColor = '#63b3ed';
-        card.style.boxShadow = '0 0 0 3px rgba(99,179,237,.25)';
+        // Single-click selects the preferred answer, commits it, and dismisses
+        // the compare panel so the multiple-selection window disappears.
+        var rawAnswer = allAnswers[id];
+        var finalAnswer = (typeof rawAnswer === 'object' && rawAnswer !== null) ? (rawAnswer.answer || '') : (rawAnswer || '');
+        hideComparePanel();
+        autoCommitAnswer(id, finalAnswer);
       });
 
       if (id === selectedCompareMid) {
@@ -458,12 +456,6 @@
     panel.appendChild(grid);
 
     // Wire buttons
-    panel.querySelector('#bscp-use-btn').addEventListener('click', function() {
-      var rawAnswer = allAnswers[selectedCompareMid];
-      var finalAnswer = (typeof rawAnswer === 'object' && rawAnswer !== null) ? (rawAnswer.answer || '') : (rawAnswer || '');
-      hideComparePanel();
-      autoCommitAnswer(selectedCompareMid, finalAnswer);
-    });
     panel.querySelector('#bscp-dismiss-btn').addEventListener('click', function() {
       var rawAnswer = allAnswers[lastWinner];
       var finalAnswer = (typeof rawAnswer === 'object' && rawAnswer !== null) ? (rawAnswer.answer || '') : (rawAnswer || '');
@@ -490,6 +482,10 @@
   /* --- Auto-commit + Change Answer --- */
   function autoCommitAnswer(winner, answer) {
     committedMid = winner;
+    // Hide the live "process" panel — once an answer is committed to the chat,
+    // the progress/cards window is no longer needed. It is re-shown and reset
+    // by the next brainstorm run via showLive(true).
+    showLive(false);
     // Save FIRST - get server ts back - THEN inject bubble with correct ts
     saveToSession(winner, answer, function(ok, serverTs) {
       committedBubble = injectBubble(winner, answer, true, serverTs);

@@ -159,7 +159,7 @@ async def lifespan(app: FastAPI):
         if state._shared_agent.tools:
             await state._shared_agent.tools.cleanup()
         if state._shared_agent.vector_memory:
-            state._shared_agent.vector_memory.close()
+            await state._shared_agent.vector_memory.close()
 
     _shutdown_tracer()
     _cleanup_loky()

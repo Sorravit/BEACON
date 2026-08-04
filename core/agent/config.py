@@ -52,6 +52,14 @@ class Config:
         self.max_tokens = int(os.getenv("AI_MAX_TOKENS", str(DEFAULT_MAX_TOKENS)))
         self.enable_tools = os.getenv("ENABLE_TOOLS", "true").lower() == "true"
 
+        # Optional map of local project shortcuts injected into the system prompt
+        # so the agent reads local files before hitting remote sources. Format:
+        #   LOCAL_PROJECT_PATHS="krs-service=/path/one,BEACON=/path/two"
+        # Absent/empty → no local-path rules are injected (machine-agnostic).
+        self.local_project_paths = self._parse_local_project_paths(
+            os.getenv("LOCAL_PROJECT_PATHS", "")
+        )
+
         # Curated registry of selectable models + per-role defaults (models.yaml).
         # Loaded once here so chat and orchestration share a single source of truth.
         self.models = ModelRegistry.load(env_default=self.model)
@@ -68,6 +76,20 @@ class Config:
         if provider:
             self.base_url = provider.resolved_base_url  # honours OLLAMA_BASE_URL / ICA_BASE_URL override
             self.api_key = provider.api_key
+
+    @staticmethod
+    def _parse_local_project_paths(raw: str) -> "dict[str, str]":
+        """Parse ``name=path,name=path`` env value into an ordered mapping."""
+        paths: dict[str, str] = {}
+        for entry in raw.split(","):
+            entry = entry.strip()
+            if not entry or "=" not in entry:
+                continue
+            name, path = entry.split("=", 1)
+            name, path = name.strip(), path.strip()
+            if name and path:
+                paths[name] = path
+        return paths
 
     def resolve_model(self, requested: Optional[str] = None, role: Optional[str] = None) -> str:
         """Resolve a requested/role model id to a valid registered model.

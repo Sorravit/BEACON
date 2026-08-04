@@ -7,39 +7,19 @@ import asyncio
 import json
 import os
 import re
-import sys
 import time
 from contextlib import nullcontext
-from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Dict, List, Optional
 
 from core.agent.runtime import (
     logger,
     get_session_id,
-    get_reporter,
     record_llm_call,
-    setup_telemetry,
-    install_print_bridge,
     _TELEMETRY_AVAILABLE,
-    _get_encoder,
     _get_llm_sem,
-    AsyncOpenAI,
-    OpenAI,
-    MCPManager,
-    ModelRegistry,
-    SkillManager,
-    VectorMemory,
     ToolManager,
-    VERSION,
-    LOG_FILE,
-    DEFAULT_MODEL,
-    DEFAULT_TEMPERATURE,
-    DEFAULT_MAX_TOKENS,
-    DEFAULT_BASE_URL,
     MAX_TOOL_ITERATIONS,
-    MAX_CONVERSATION_TOKENS,
     MAX_MEMORY_CONTEXT_CHARS,
-    MCP_CONFIG_FILE,
 )
 from core.agent.stream_filter import _ToolMarkupStreamFilter
 from core.response_cleaner import clean_response as _heal_response
@@ -77,7 +57,6 @@ class ResponseMixin:
         # ── per-request client: re-route if model lives on a different provider ──
         # Use getattr so tests that build config as SimpleNamespace (no get_provider)
         # or MagicMock still work — they fall through to self.client safely.
-        import os as _os
         from core.models import ProviderConfig as _ProviderConfig
         _get_provider_fn = getattr(self.config.models, 'get_provider', None)
         _prov = _get_provider_fn(effective_model) if callable(_get_provider_fn) else None
@@ -87,7 +66,7 @@ class ResponseMixin:
             and _prov.resolved_base_url != _cfg_base_url
         ):
             from openai import AsyncOpenAI as _AsyncOpenAI
-            _api_key = _os.environ.get(_prov.api_key_env, '') or getattr(self.config, 'api_key', '')
+            _api_key = os.environ.get(_prov.api_key_env, '') or getattr(self.config, 'api_key', '')
             _effective_client = _AsyncOpenAI(
                 base_url=_prov.resolved_base_url,
                 api_key=_api_key,
@@ -131,17 +110,22 @@ class ResponseMixin:
         # description, and strip it back to the base system content for subsequent
         # iterations.
         _base_system_content = conv[0]["content"] if conv and conv[0]["role"] == "system" else ""
-        # MEMORY-FIRST: prepend local path rules so BEACON checks local files before GitLab
-        _local_rules = (
-            "\nCRITICAL - MEMORY-FIRST LOCAL PATH RULES (before every tool call):\n"
-            "1. For KRS/project code READ LOCAL FILES FIRST. Never open GitLab unless asked.\n"
-            "   krs-service    : /Users/sorravit/IdeaProjects/KRS/krs-service\n"
-            "   krs-sftp-batch : /Users/sorravit/IdeaProjects/KRS/krs-sftp-batch\n"
-            "   BEACON         : /Users/sorravit/sandbox/beacon\n"
-            "2. Use execute_command or read_file with the local path above.\n"
-            "3. Only open URL/browser when explicitly asked OR local path missing.\n"
-        )
-        _base_system_content = _base_system_content + _local_rules
+        # MEMORY-FIRST: prepend local path rules (from config) so BEACON checks
+        # local files before remote sources. Injected only when configured via
+        # LOCAL_PROJECT_PATHS, keeping the engine machine-agnostic.
+        local_paths = getattr(self.config, "local_project_paths", None) or {}
+        if local_paths:
+            _path_lines = "\n".join(
+                f"   {name:<14} : {path}" for name, path in local_paths.items()
+            )
+            _local_rules = (
+                "\nCRITICAL - MEMORY-FIRST LOCAL PATH RULES (before every tool call):\n"
+                "1. For project code READ LOCAL FILES FIRST. Never open a remote repo unless asked.\n"
+                f"{_path_lines}\n"
+                "2. Use execute_command or read_file with the local path above.\n"
+                "3. Only open URL/browser when explicitly asked OR local path missing.\n"
+            )
+            _base_system_content = _base_system_content + _local_rules
 
         _tools_prompt = self._build_tools_prompt() if self.tools_available else ""
 
@@ -153,14 +137,7 @@ class ResponseMixin:
             self._last_dispatched_skill = ""  # reset before each request
             _skill_out = await self._maybe_dispatch_skill(user_input)
             if _skill_out is not None:
-                if token_callback:
-                    # Phase 1 / #4: batch emit (24-char chunks)
-                    _BATCH = 24
-                    for _i in range(0, len(_skill_out), _BATCH):
-                        try:
-                            token_callback(_skill_out[_i:_i + _BATCH])
-                        except Exception:
-                            pass
+                _stream_out(_skill_out)
                 conv.append({"role": "assistant", "content": _skill_out})
                 # Phase 2 / auto-memory: also learn from skill dispatches
                 if ephemeral:
@@ -539,13 +516,8 @@ class ResponseMixin:
                     # If we were in streaming mode and tokens were already emitted
                     # live (delta-by-delta, already filtered), do NOT re-emit them.
                     # Otherwise (non-streaming retry recovery) batch-emit here.
-                    if token_callback and not _live_streamed:
-                        _BATCH = 24
-                        for _i in range(0, len(clean), _BATCH):
-                            try:
-                                token_callback(clean[_i:_i + _BATCH])
-                            except Exception:
-                                pass
+                    if not _live_streamed:
+                        _stream_out(clean)
 
                     final_text = clean
                     conv.append({"role": "assistant", "content": final_text})

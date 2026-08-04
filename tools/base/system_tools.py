@@ -98,7 +98,16 @@ class SystemToolsMixin:
             await page.click('input[name="q"]')
             await page.fill('input[name="q"]', query)
             await page.keyboard.press("Enter")
-            await page.wait_for_load_state("domcontentloaded")
+            # Wait for the results to actually render (JS-driven), not just
+            # the initial DOM parse. domcontentloaded fires before search
+            # results are painted, causing empty/"blocked" reads.
+            try:
+                await page.wait_for_selector(
+                    '[data-testid="result"], .react-results--main, #links .result',
+                    timeout=10000,
+                )
+            except Exception:
+                await page.wait_for_load_state("networkidle")
             current_url = page.url
             text_result = await self._browser_get_text("body")
             safe = query[:20].replace(" ", "_")
@@ -121,7 +130,11 @@ class SystemToolsMixin:
             await page.click('textarea[name="q"], input[name="q"]')
             await page.fill('textarea[name="q"], input[name="q"]', query)
             await page.keyboard.press("Enter")
-            await page.wait_for_load_state("domcontentloaded")
+            # Wait for the results container to render before reading the page.
+            try:
+                await page.wait_for_selector('#search, #rso, div.g', timeout=10000)
+            except Exception:
+                await page.wait_for_load_state("networkidle")
             current_url = page.url
             text_result = await self._browser_get_text("body")
             safe = query[:20].replace(" ", "_")

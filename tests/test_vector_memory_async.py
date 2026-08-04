@@ -90,7 +90,9 @@ def _mock_client(col: MagicMock | None = None, exists_return=True) -> MagicMock:
     client.collections.exists = AsyncMock(return_value=exists_return)
     client.collections.create = AsyncMock(return_value=None)
     client.collections.delete = AsyncMock(return_value=None)
-    client.collections.get = AsyncMock(return_value=col or _mock_collection())
+    # collections.get() is SYNC in weaviate's async client (returns a collection
+    # proxy immediately); only the data/query operations on it are awaitable.
+    client.collections.get = MagicMock(return_value=col or _mock_collection())
     return client
 
 

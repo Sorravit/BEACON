@@ -154,17 +154,20 @@ def test_per_role_model_defaults_from_registry():
 def test_model_overrides_apply_per_role_and_all():
     agent = FakeAgent(pass_on_round=1)
     spawned = []
+    # Use a registered model id (must exist in models.yaml, else resolve_model
+    # correctly discards the override and falls back to the role default).
+    override = "global/anthropic.claude-haiku-4-5-20251001-v1:0"
     orch = Orchestrator(
         agent, max_rounds=1,
-        model_overrides={"researcher": "global/o3-mini", "all": "global/o3-mini"},
+        model_overrides={"researcher": override, "all": override},
         emit=lambda e, d: spawned.append(d) if e == "agent_spawned" else None,
     )
     _run(orch.run("Task", task_id="t5"))
 
     by_role = {d["role"]: d["model"] for d in spawned}
     # Researcher explicit override wins; everything else falls back to "all".
-    assert by_role["researcher"] == "global/o3-mini"
-    assert by_role["planner"] == "global/o3-mini"
+    assert by_role["researcher"] == override
+    assert by_role["planner"] == override
 
 
 def test_dynamic_specialist_role_is_built():

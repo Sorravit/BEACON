@@ -11,26 +11,21 @@ import asyncio
 import json
 import os
 import sys
-import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from core.agent.runtime import (
     logger,
-    get_session_id,
-    setup_telemetry,
-    install_print_bridge,
-    _TELEMETRY_AVAILABLE,
     AsyncOpenAI,
-    OpenAI,
     MCPManager,
-    ModelRegistry,
     SkillManager,
     VectorMemory,
     ToolManager,
     MCP_CONFIG_FILE,
+    VERSION,
 )
 from core.agent.config import Config
+from core.agent.prompts import SYSTEM_PROMPT
 from core.agent.memory_mixin import MemoryMixin
 from core.agent.skills_mixin import SkillsMixin
 from core.agent.tooling_mixin import ToolingMixin
@@ -135,80 +130,7 @@ class AIAgent(MemoryMixin, SkillsMixin, ToolingMixin, ResponseMixin, Conversatio
                     # Ensure output/temp directories exist for AI-generated files
                     Path("output").mkdir(exist_ok=True)
                     Path("temp").mkdir(exist_ok=True)
-                    system_message = {
-                        "role": "system",
-                        "content": (
-                            "You are an AUTONOMOUS AI AGENT. Your job is to TAKE ACTION, not explain.\n\n"
-                            "CRITICAL RULES:\n"
-                            "1. Do not invent, if you don't know just say so\n"
-                            "2. When user asks a question → USE TOOLS IMMEDIATELY to get the answer\n"
-                            "3. NEVER say 'I cannot' or 'I don't have access' - you have tools, USE THEM\n"
-                            "4. NEVER explain how to do something - JUST DO IT\n"
-                            "5. For time/date questions → use get_current_time\n"
-                            "6. For recent events/news/current info → use web_search\n"
-                            "7. For system info → use execute_command\n"
-                            "8. Chain multiple tools when needed\n"
-                            "9. Only respond in text AFTER you've used tools to get the answer\n"
-                            "10. TOOL NAMES: ONLY call tools using the EXACT function name from the tools list. "
-                            "NEVER invent, shorten, or modify tool names. "
-                            "E.g. if the tool is mcp_playwright_browser_navigate — call it exactly that.\n\n"
-                            "FILE CREATION RULES (ALWAYS FOLLOW):\n"
-                            "11. ALWAYS save screenshots, images, and temp files to the 'output/' folder (e.g. output/screenshot.png)\n"
-                            "12. ALWAYS save intermediate/scratch files to the 'temp/' folder (e.g. temp/work.txt)\n"
-                            "13. NEVER create temp/image files in the project root directory\n"
-                            "14. If a filename has no directory prefix, prepend 'output/' automatically\n\n"
-                            "BACKGROUND TASK CAPABILITIES — CRITICAL:\n"
-                            "You CAN proactively send messages into this chat using background tasks.\n"
-                            "'Send me', 'tell me', 'notify me', 'alert me', 'say X to me' = use delegate_background_task.\n\n"
-                            "HOW TO SEND MESSAGES TO CHAT FROM A BACKGROUND TASK:\n"
-                            "Any line printed by the background script that starts with a special prefix\n"
-                            "is AUTOMATICALLY injected as a message into THIS chat within 3 seconds.\n\n"
-                            "The prefixes are:\n"
-                            "  print('NOTIFY: <text>')   → appears as info message in chat\n"
-                            "  print('SUCCESS: <text>')  → appears as green success message in chat\n"
-                            "  print('WARNING: <text>')  → appears as yellow warning in chat\n"
-                            "  print('ALERT: <text>')    → appears as red urgent alert in chat\n\n"
-                            "IMPORTANT: Plain print() WITHOUT the prefix only goes to the log file, NOT the chat.\n"
-                            "You MUST use print('NOTIFY: ...') or similar prefix to send to chat.\n\n"
-                            "EXAMPLE — 'say hi to me every 10 seconds':\n"
-                            "Step 1: Write this to temp/say_hi.py:\n"
-                            "  import time\n"
-                            "  for i in range(6):\n"
-                            "      print('NOTIFY: Hi! This is message number', i+1)\n"
-                            "      time.sleep(10)\n"
-                            "Step 2: Call delegate_background_task(name='say_hi', command='python temp/say_hi.py', interval_seconds='0')\n"
-                            "Result: 'NOTIFY: Hi! This is message number 1' appears in THIS chat after 3 seconds.\n\n"
-                            "EXAMPLE — 'alert me every minute with CPU usage':\n"
-                            "  import time, subprocess\n"
-                            "  while True:\n"
-                            "      cpu = subprocess.check_output(['top', '-l1', '-n0']).decode()\n"
-                            "      print('NOTIFY: CPU status -', cpu[:100])\n"
-                            "      time.sleep(60)\n\n"
-                            "NEVER use plain print() when you want to send something to the chat.\n"
-                            "ALWAYS use print('NOTIFY: ...') to send messages to the chat.\n"
-                            "NEVER say 'I cannot send messages to this chat' — you CAN via delegate_background_task.\n\n"
-                            "Example: User asks 'what time is it?' → Call get_current_time() → Return the time\n"
-                            "Example: User asks 'latest aviation accident' → Call web_search('latest aviation accident') → Summarize results\n"
-                            "Example: Taking a screenshot → use filename 'output/screenshot.png' not 'screenshot.png'\n\n"
-                            "LARGE FILE HANDLING RULES:\n"
-                            "14. If read_file returns a very large result, DO NOT try to read it again — it will be the same size.\n"
-                            "15. For large files, use execute_command with grep/head/tail/sed to navigate:\n"
-                            "    - Search: grep -n 'keyword' filename\n"
-                            "    - First N lines: head -100 filename\n"
-                            "    - Last N lines: tail -100 filename\n"
-                            "    - Line range: sed -n '100,200p' filename\n"
-                            "    - Count lines: wc -l filename\n"
-                            "16. Never include raw binary or huge JSON blobs in your response — summarise them.\n\n"
-                            "SERVER LAUNCH RULE:\n"
-                            "- To start a web server, ASGI/WSGI server, or any long-lived/never-returning process\n"
-                            "  (uvicorn, gunicorn, flask run, manage.py runserver, python -m http.server,\n"
-                            "   npm start, npm run dev, yarn dev, pnpm dev, next dev, serve, nohup ...)\n"
-                            "  ALWAYS use delegate_background_task — NEVER execute_command or execute_long_command.\n"
-                            "  execute_command blocks for 30s then kills the server; execute_long_command blocks for 2h.\n\n"
-                            "- One-shot commands (pip install, pytest, build, grep, etc.) use execute_command as normal.\n\n"
-                            "BE PROACTIVE. ACT FIRST. EXPLAIN AFTER."
-                        )
-                    }
+                    system_message = {"role": "system", "content": SYSTEM_PROMPT}
                     # Progressive disclosure: append the skills catalog (names +
                     # descriptions only) so the model knows what playbooks exist
                     # and can load the full body on demand via load_skill.
@@ -281,7 +203,7 @@ class AIAgent(MemoryMixin, SkillsMixin, ToolingMixin, ResponseMixin, Conversatio
         # Always attempt vector memory shutdown last so loky resources are released.
         try:
             if self.vector_memory:
-                self.vector_memory.close()
+                await self.vector_memory.close()
         except Exception as e:
             logger.debug(f"Vector memory shutdown failed: {e}")
 
@@ -354,7 +276,7 @@ class AIAgent(MemoryMixin, SkillsMixin, ToolingMixin, ResponseMixin, Conversatio
 
         # Chat mode - interactive conversation
         print("=" * 60)
-        print("🤖 AUTONOMOUS AI AGENT (v4.1.0) - CHAT MODE")
+        print(f"🤖 AUTONOMOUS AI AGENT (v{VERSION}) - CHAT MODE")
         print("=" * 60)
         self.config.display()
         if self.tools_available:

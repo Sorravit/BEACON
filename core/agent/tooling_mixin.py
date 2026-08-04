@@ -3,49 +3,34 @@
 core/agent/tooling_mixin.py — tools prompt construction and tool-call parsing.
 """
 
-import asyncio
 import json
-import os
 import re
-import sys
-import time
-from contextlib import nullcontext
-from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List
 
-from core.agent.runtime import (
-    logger,
-    get_session_id,
-    get_reporter,
-    record_llm_call,
-    setup_telemetry,
-    install_print_bridge,
-    _TELEMETRY_AVAILABLE,
-    _get_encoder,
-    _get_llm_sem,
-    AsyncOpenAI,
-    OpenAI,
-    MCPManager,
-    ModelRegistry,
-    SkillManager,
-    VectorMemory,
-    ToolManager,
-    VERSION,
-    LOG_FILE,
-    DEFAULT_MODEL,
-    DEFAULT_TEMPERATURE,
-    DEFAULT_MAX_TOKENS,
-    DEFAULT_BASE_URL,
-    MAX_TOOL_ITERATIONS,
-    MAX_CONVERSATION_TOKENS,
-    MAX_MEMORY_CONTEXT_CHARS,
-    MCP_CONFIG_FILE,
-)
-from core.agent.stream_filter import _ToolMarkupStreamFilter
+from core.agent.runtime import logger
 
 
 class ToolingMixin:
     """Mixin methods for AIAgent (see module docstring)."""
+
+    @staticmethod
+    def _render_tool(func: Dict[str, Any]) -> str:
+        """Render a single OpenAI-style tool schema into the prompt block."""
+        block = f"<tool name=\"{func['name']}\">\n"
+        block += f"Description: {func['description']}\n"
+        properties = func.get('parameters', {}).get('properties')
+        if properties:
+            block += "Parameters:\n"
+            required = func['parameters'].get('required', [])
+            for param_name, param_info in properties.items():
+                param_type = param_info.get('type', 'string')
+                param_desc = param_info.get('description', '')
+                req_str = " (required)" if param_name in required else " (optional)"
+                block += f"  - {param_name} ({param_type}){req_str}: {param_desc}\n"
+        else:
+            block += "Parameters: none\n"
+        block += "</tool>\n\n"
+        return block
 
     def _build_tools_prompt(self) -> str:
         """Build system prompt with tool descriptions.
@@ -73,38 +58,12 @@ class ToolingMixin:
         # Add built-in tools
         if self.tools_available and self.tools:
             for tool in self.tools.tools:
-                func = tool['function']
-                prompt += f"<tool name=\"{func['name']}\">\n"
-                prompt += f"Description: {func['description']}\n"
-                if func.get('parameters', {}).get('properties'):
-                    prompt += "Parameters:\n"
-                    for param_name, param_info in func['parameters']['properties'].items():
-                        param_type = param_info.get('type', 'string')
-                        param_desc = param_info.get('description', '')
-                        required = param_name in func['parameters'].get('required', [])
-                        req_str = " (required)" if required else " (optional)"
-                        prompt += f"  - {param_name} ({param_type}){req_str}: {param_desc}\n"
-                else:
-                    prompt += "Parameters: none\n"
-                prompt += "</tool>\n\n"
+                prompt += self._render_tool(tool['function'])
 
         # Add MCP tools
         if self.mcp_manager:
             for tool in self.mcp_manager.get_all_tools_for_openai():
-                func = tool['function']
-                prompt += f"<tool name=\"{func['name']}\">\n"
-                prompt += f"Description: {func['description']}\n"
-                if func.get('parameters', {}).get('properties'):
-                    prompt += "Parameters:\n"
-                    for param_name, param_info in func['parameters']['properties'].items():
-                        param_type = param_info.get('type', 'string')
-                        param_desc = param_info.get('description', '')
-                        required = param_name in func['parameters'].get('required', [])
-                        req_str = " (required)" if required else " (optional)"
-                        prompt += f"  - {param_name} ({param_type}){req_str}: {param_desc}\n"
-                else:
-                    prompt += "Parameters: none\n"
-                prompt += "</tool>\n\n"
+                prompt += self._render_tool(tool['function'])
 
         prompt += """To use a tool, respond with:
 <tool_use>
@@ -127,7 +86,6 @@ IMPORTANT: When you use a tool, ONLY output the <tool_use> block, nothing else. 
 
     def _parse_tool_calls(self, response_text: str) -> List[Dict[str, Any]]:
         """Parse tool calls from Claude's XML response"""
-        import re
 
         tool_calls = []
 
