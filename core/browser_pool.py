@@ -20,6 +20,9 @@ import os
 logger = logging.getLogger(__name__)
 
 _MAX_CONTEXTS = int(os.getenv("BROWSER_MAX_CONTEXTS", "6"))
+# Headed by default so Big can watch / log in manually. Set BROWSER_HEADLESS=1
+# to keep the window from ever appearing.
+_HEADLESS = os.getenv("BROWSER_HEADLESS", "").strip().lower() in ("1", "true", "yes", "on")
 
 
 class BrowserPool:
@@ -109,11 +112,18 @@ class BrowserPool:
     # ------------------------------------------------------------------
 
     async def _ensure_browser(self) -> None:
-        """Lazily launch the shared Chromium process (non-headless)."""
+        """Lazily launch the shared Chromium process.
+
+        Called only from get_context(), which itself is now only reached from a
+        real browser tool call — so no window ever opens for a chat turn that
+        doesn't browse.
+        """
         if self._browser is None:
             from playwright.async_api import async_playwright
             self._pw = await async_playwright().start()
-            # Keep headless=False so Big can see the browser and log in manually
-            self._browser = await self._pw.chromium.launch(headless=False)
-            logger.info("BrowserPool: shared non-headless Chromium started")
+            # Headed by default so Big can see the browser and log in manually
+            self._browser = await self._pw.chromium.launch(headless=_HEADLESS)
+            logger.info(
+                "BrowserPool: shared Chromium started (headless=%s)", _HEADLESS
+            )
 

@@ -17,6 +17,10 @@ Each phase emits SSE events so the frontend can show real-time progress.
 import asyncio
 import json
 import logging
+import os
+import signal
+import subprocess
+import threading
 from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple
 from dataclasses import dataclass, field
@@ -111,6 +115,12 @@ class AgentExecutor:
         # Maps task_id → the answer string provided by the user.
         self._answers: Dict[str, str] = {}
 
+        # ── Stop / cancel state ──────────────────────────────────────────────
+        self._cancelled: bool = False
+        self._running_task: Optional[asyncio.Task] = None  # asyncio Task ref
+        self._active_procs: List[subprocess.Popen] = []   # tracked subprocesses
+        self._procs_lock = threading.Lock()
+
     # -------------------------------------------------------------------------
     # SSE helpers
     # -------------------------------------------------------------------------
@@ -125,6 +135,38 @@ class AgentExecutor:
     def _base_conv(self) -> Optional[List[Dict]]:
         """Return a fresh copy of session conversation as AI context base."""
         return list(self.session_conversation) if self.session_conversation else None
+
+    # -------------------------------------------------------------------------
+    # Stop / cancel
+    # -------------------------------------------------------------------------
+
+    def cancel(self):
+        """Cancel the running task: cancel asyncio Task + kill all subprocesses."""
+        self._cancelled = True
+
+        # 1. Cancel the asyncio coroutine
+        if self._running_task and not self._running_task.done():
+            self._running_task.cancel()
+            logger.info("[AgentExecutor] asyncio Task cancelled")
+
+        # 2. Kill every registered subprocess immediately
+        with self._procs_lock:
+            for proc in list(self._active_procs):
+                try:
+                    if proc.poll() is None:
+                        os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+                except Exception:
+                    try:
+                        proc.kill()
+                    except Exception:
+                        pass
+            self._active_procs.clear()
+
+        # 3. Unblock any waiting Q&A events
+        for ev in list(self._answer_events.values()):
+            ev.set()
+
+        logger.info("[AgentExecutor] Task cancelled — all subprocesses killed")
 
     # -------------------------------------------------------------------------
     # Interactive Q&A helpers
@@ -195,9 +237,16 @@ class AgentExecutor:
         if not task_id:
             task_id = "task_" + datetime.now().strftime("%Y%m%d_%H%M%S")
 
+        self._cancelled = False
+        with self._procs_lock:
+            self._active_procs.clear()
+
         task = Task(task_id=task_id, description=task_description)
         self.tasks[task_id] = task
         self.current_task = task
+
+        # Store a reference to this asyncio Task so cancel() can cancel it
+        self._running_task = asyncio.current_task()
 
         logger.info("[Task %s] Starting: %s", task_id, task_description)
         self._emit("task_started", {"task_id": task_id, "description": task_description})
@@ -211,6 +260,8 @@ class AgentExecutor:
             # On verify failure: restart from RESEARCH with failure feedback so the
             # agent understands WHY it failed and can re-approach from scratch.
             for full_attempt in range(self.max_verify_retries + 1):
+                if self._cancelled:
+                    raise asyncio.CancelledError()
                 is_retry = full_attempt > 0
                 verify_feedback = task.metadata.get("verify_feedback", "")
 
@@ -321,6 +372,12 @@ class AgentExecutor:
             logger.info("[Task %s] Completed", task_id)
             return task
 
+        except asyncio.CancelledError:
+            task.status = TaskStatus.CANCELLED
+            task.completed_at = datetime.now()
+            self._emit("task_failed", {"task_id": task_id, "error": "Cancelled by user"})
+            logger.info("[Task %s] Cancelled", task_id)
+            return task
         except Exception as e:
             task.status = TaskStatus.FAILED
             task.error = str(e)
@@ -525,6 +582,9 @@ class AgentExecutor:
     async def _phase_act(self, task: Task):
         """Execute all steps with error-detection and auto-fix."""
         for step in task.steps:
+            if self._cancelled:
+                step.status = TaskStatus.CANCELLED
+                continue
             logger.info("[Task %s] Step %d: %s", task.task_id, step.step_id, step.description)
             step.status = TaskStatus.EXECUTING
             step.started_at = datetime.now()

@@ -1,5 +1,6 @@
 """Browser automation tool handlers."""
 
+import inspect
 import logging
 from pathlib import Path
 
@@ -12,10 +13,25 @@ class BrowserToolsMixin:
 
         Phase 6 / #2: When self._context is already set (from BrowserPool),
         reuse it — never launch a new browser or create a new context.
+
+        Lazy launch: if only a `_context_provider` was supplied (the normal case
+        for chat/orchestrator turns), the pooled context — and therefore the
+        Chromium process — is created HERE, i.e. on the first real browser tool
+        call. Turns that never touch a browser tool never open a window.
         """
         # If we already have a page that is still open, reuse it
         if self.page and not self.page.is_closed():
             return self.page
+
+        # Resolve the pooled context lazily, on first actual use
+        if self._context is None and getattr(self, "_context_provider", None):
+            ctx = self._context_provider()
+            if inspect.isawaitable(ctx):
+                ctx = await ctx
+            if ctx is not None:
+                self._context = ctx
+                self._shared_context = ctx  # pool owns its lifecycle
+                logger.info("Browser context acquired lazily from pool")
 
         if self._context:
             # Pool-provided context — create a new page inside it

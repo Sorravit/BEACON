@@ -40,6 +40,7 @@ let _streamTaskEvents = null;    // set by IIFE once ready
 let _appendTaskProgress = null;  // set by IIFE once ready
 let _updateTaskProgress = null;  // set by IIFE once ready
 let _cancelTask = null;          // set by IIFE once ready — cancels an agent task
+let _reconnectTaskStreamRef = null; // set by IIFE — re-attaches a live task stream
 // Per-session streaming check
 function isStreamingSession(sid) { return _streamingSet.has(sid); }
 
@@ -790,6 +791,28 @@ async function switchSession(id) {
 }
 
 // ── Reconnect to a session whose agent is still running in the background ────
+// Ask the backend whether the session's agent is still alive and, if so,
+// re-attach to its replayable event buffer. Safe to call repeatedly.
+async function resumeSessionIfRunning(sid, opts) {
+  const o = opts || {};
+  if (!sid) return false;
+  if (isStreamingSession(sid)) return false;
+  try {
+    const r = await fetch('/chat/status/' + sid, { cache: 'no-store' });
+    if (!r.ok) return false;
+    const d = await r.json();
+    if (window.BeaconConn) window.BeaconConn.notifySuccess();
+    if (d.running || o.force) {
+      if (!d.running && o.force) return false;
+      reconnectToSession(sid);
+      return true;
+    }
+  } catch (e) {
+    if (window.BeaconConn) window.BeaconConn.notifyFailure('chat status probe failed');
+  }
+  return false;
+}
+
 async function reconnectToSession(id) {
   if (isStreamingSession(id)) return;
   _streamingSet.add(id);
@@ -850,7 +873,30 @@ async function reconnectToSession(id) {
       }
     }
   } catch(err) {
-    if(err.name!=='AbortError'){const ed=document.createElement('div');ed.style.cssText='color:#f87171;font-size:13px';ed.textContent='\u26a0 '+err.message;ab.appendChild(ed);}
+    if(err.name!=='AbortError'){
+      const ed=document.createElement('div');
+      ed.style.cssText='color:#f87171;font-size:13px;display:flex;align-items:center;gap:8px;flex-wrap:wrap';
+      const t=document.createElement('span');t.textContent='\u26a0 '+err.message;
+      const rb=document.createElement('button');
+      rb.type='button';rb.textContent='\u21bb Reconnect';
+      rb.style.cssText='background:#89b4fa;color:#1a1a2e;border:none;border-radius:6px;padding:3px 10px;font-size:11px;font-weight:600;cursor:pointer';
+      rb.onclick=async()=>{
+        rb.disabled=true;rb.textContent='\u23f3 Reconnecting\u2026';
+        try{
+          if(window.BeaconConn)await window.BeaconConn.reconnectNow();
+          _streamingSet.delete(id);
+          const ok=await resumeSessionIfRunning(id);
+          if(ok)ed.remove();
+        }finally{rb.disabled=false;rb.textContent='\u21bb Reconnect';}
+      };
+      ed.appendChild(t);ed.appendChild(rb);ab.appendChild(ed);
+      if(window.BeaconConn){
+        window.BeaconConn.notifyFailure('chat reconnect stream dropped');
+        window.BeaconConn.waitForServer({reason:'chat reconnect stream dropped'}).then(ok=>{
+          if(ok){ ed.remove(); _streamingSet.delete(id); resumeSessionIfRunning(id); }
+        });
+      }
+    }
   } finally {
     if(id===currentSessionId){_currentReader=null;hideStopBtn();setActivity('');setStatus('ready','Ready');}
     _streamingSet.delete(id);sendBtn.disabled=false;scrollToBottom();
@@ -1152,7 +1198,34 @@ async function sendMessage(){
     }
   }catch(err){
     if(err.name!=='AbortError'){
-      const ed=document.createElement('div');ed.style.cssText='color:#f87171;font-size:13px';ed.textContent='\u26a0 Connection error: '+err.message;ab.appendChild(ed);setStatus('error','Error');
+      const sid=currentSessionId;
+      const ed=document.createElement('div');
+      ed.style.cssText='color:#f87171;font-size:13px;display:flex;align-items:center;gap:8px;flex-wrap:wrap';
+      const txt=document.createElement('span');
+      txt.textContent='\u26a0 Connection error: '+err.message;
+      const rb=document.createElement('button');
+      rb.type='button';
+      rb.textContent='\u21bb Reconnect';
+      rb.style.cssText='background:#89b4fa;color:#1a1a2e;border:none;border-radius:6px;padding:3px 10px;font-size:11px;font-weight:600;cursor:pointer';
+      rb.onclick=async()=>{
+        rb.disabled=true;rb.textContent='\u23f3 Reconnecting\u2026';
+        try{
+          if(window.BeaconConn)await window.BeaconConn.reconnectNow();
+          await resumeSessionIfRunning(sid,{force:true});
+          ed.remove();
+        }finally{rb.disabled=false;rb.textContent='\u21bb Reconnect';}
+      };
+      ed.appendChild(txt);ed.appendChild(rb);
+      ab.appendChild(ed);
+      setStatus('error','Error');
+      // The agent keeps running server-side: hand off to the connection monitor,
+      // which re-attaches via /chat/reconnect/{sid} as soon as the server is back.
+      if(window.BeaconConn){
+        window.BeaconConn.notifyFailure('chat stream dropped');
+        window.BeaconConn.waitForServer({reason:'chat stream dropped'}).then(ok=>{
+          if(ok){ ed.remove(); resumeSessionIfRunning(sid); }
+        });
+      }
     }
   }finally{
     _currentReader=null;
@@ -1326,10 +1399,23 @@ function initEventStream() {
     } catch(err) { console.warn('Event stream parse error:', err); }
   };
 
+  _eventSource.onopen = () => {
+    if (window.BeaconConn) window.BeaconConn.notifySuccess();
+  };
+
   _eventSource.onerror = () => {
-    _eventSource.close();
+    try { _eventSource.close(); } catch (e) {}
     _eventSource = null;
-    setTimeout(initEventStream, 5000);
+    // Probe the server: if it is really down, the connection monitor takes over
+    // (banner + backoff + reconnect listeners). Otherwise just retry shortly.
+    if (window.BeaconConn) {
+      window.BeaconConn.ping().then(ok => {
+        if (ok) setTimeout(initEventStream, 3000);
+        else window.BeaconConn.notifyFailure('event stream dropped');
+      });
+    } else {
+      setTimeout(initEventStream, 5000);
+    }
   };
 }
 
@@ -1527,6 +1613,7 @@ window.addEventListener('load',async()=>{
     setStatus('ready','Ready');
     textarea.focus();
     initEventStream();
+    registerReconnectHandlers();
     await loadModels();
     applyTemporaryChatUI();
     await loadSessions();
@@ -1545,6 +1632,49 @@ window.addEventListener('load',async()=>{
     setTimeout(() => recoverActiveTasksFromStorage(), 0);
   }catch(e){console.error('Init error:',e);setStatus('ready','Ready');}
 });
+
+// ── Global reconnect wiring ──────────────────────────────────────────────────
+// When the connection monitor detects the server is back (after a crash,
+// restart or network drop) restore every live stream the UI depends on.
+let _reconnectHandlersRegistered = false;
+
+function registerReconnectHandlers() {
+  if (_reconnectHandlersRegistered || !window.BeaconConn) return;
+  _reconnectHandlersRegistered = true;
+
+  window.BeaconConn.onReconnect(async () => {
+    setStatus('ready', 'Reconnected');
+    // 1. Global notification/activity SSE feed
+    try { initEventStream(); } catch (e) {}
+    // 2. Session list (server may have restarted with persisted sessions)
+    try { await loadSessions(); } catch (e) {}
+    // 3. Chat turn still running for the current session → re-attach
+    try { await resumeSessionIfRunning(currentSessionId); } catch (e) {}
+    // 4. Agent/Task Mode streams
+    try { await resumeActiveTaskStreams(); } catch (e) {}
+    showToast('\u2705 Reconnected to server');
+  });
+}
+
+// Re-attach every tracked agent task whose card is visible in this tab.
+async function resumeActiveTaskStreams() {
+  const entries = Array.from(activeTaskByConversation.entries());
+  for (const [sid, rec] of entries) {
+    if (!rec || rec.done || !rec.taskId) continue;
+    if (sid !== currentSessionId) continue;   // other sessions re-attach on switch
+    let card = rec.progressEl;
+    if (!card || !card.isConnected) {
+      if (!_appendTaskProgress) continue;
+      card = _appendTaskProgress('(reconnecting task\u2026)');
+      rec.progressEl = card;
+    }
+    card._taskRetries = 0;
+    if (_reconnectTaskStreamRef) await _reconnectTaskStreamRef(rec.taskId, card);
+    else if (_streamTaskEvents) _streamTaskEvents(rec.taskId, card);
+  }
+  // Also pick up tasks recorded by other tabs / before a reload.
+  try { await recoverActiveTasksFromStorage(); } catch (e) {}
+}
 
 // Also close sidebar overlay on mobile when clicking outside it
 document.addEventListener('click', e => {
@@ -1817,8 +1947,34 @@ document.addEventListener('click', e => {
 
       streamTaskEvents(task_id, progressEl);
     } catch (err) {
-      progressEl.innerHTML = '<span style="color:#f38ba8">\u26a0\ufe0f Task submit failed: ' + err.message + '</span>';
+      showSubmitRetry(progressEl, '\u26a0\ufe0f Task submit failed: ' + err.message,
+                      () => submitAsTask(description));
     }
+  }
+
+  // Replace a card's status line with an error + retry button so a failed
+  // submit (server restarting / unreachable) is never a dead end.
+  function showSubmitRetry(progressEl, message, retryFn) {
+    if (window.BeaconConn) window.BeaconConn.notifyFailure('task submit failed');
+    if (!progressEl) return;
+    updateProgress(progressEl, message, 'failed');
+    hideStopAgentBtn(progressEl);
+    const status = progressEl.querySelector('.task-status');
+    if (!status) return;
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.textContent = '\u21bb Retry';
+    btn.style.cssText =
+      'margin-left:10px;background:#89b4fa;color:#1a1a2e;border:none;border-radius:6px;' +
+      'padding:3px 10px;font-size:11px;font-weight:600;cursor:pointer';
+    btn.onclick = async () => {
+      btn.disabled = true;
+      btn.textContent = '\u23f3 Retrying\u2026';
+      if (window.BeaconConn) await window.BeaconConn.reconnectNow();
+      progressEl.remove();
+      retryFn();
+    };
+    status.appendChild(btn);
   }
 
   // ── Submit message as a multi-agent orchestration ─────────
@@ -1856,7 +2012,8 @@ document.addEventListener('click', e => {
 
       streamTaskEvents(task_id, progressEl);
     } catch (err) {
-      progressEl.innerHTML = '<span style="color:#f38ba8">\u26a0\ufe0f Orchestration submit failed: ' + err.message + '</span>';
+      showSubmitRetry(progressEl, '\u26a0\ufe0f Orchestration submit failed: ' + err.message,
+                      () => submitAsOrchestration(description));
     }
   }
 
@@ -1906,6 +2063,48 @@ document.addEventListener('click', e => {
     if (!progressEl) return;
     const btn = progressEl.querySelector('.task-stop-agent-btn');
     if (btn) btn.style.display = 'none';
+    // The task is no longer live — a manual reconnect makes no sense anymore.
+    const rc = progressEl.querySelector('.task-reconnect-btn');
+    if (rc) rc.style.display = 'none';
+  }
+
+  // Show a manual "Reconnect" button on a progress card so the user is never
+  // stuck when the stream dies (server restart, proxy timeout, 404, …).
+  function showTaskReconnectBtn(progressEl, taskId) {
+    if (!progressEl) return;
+    let btn = progressEl.querySelector('.task-reconnect-btn');
+    if (!btn) {
+      btn = document.createElement('button');
+      btn.className = 'task-reconnect-btn';
+      btn.type = 'button';
+      btn.style.cssText =
+        'background:#89b4fa;color:#1a1a2e;border:none;border-radius:6px;' +
+        'padding:3px 10px;font-size:11px;font-weight:600;cursor:pointer;margin-left:8px';
+      const header = progressEl.querySelector('.task-stop-agent-btn');
+      if (header && header.parentNode) header.parentNode.insertBefore(btn, header);
+      else progressEl.appendChild(btn);
+    }
+    btn.textContent = '\u21bb Reconnect';
+    btn.style.display = 'inline-block';
+    btn.onclick = async () => {
+      btn.disabled = true;
+      btn.textContent = '\u23f3 Reconnecting\u2026';
+      progressEl._taskRetries = 0;
+      updateProgress(progressEl, '\u23f3 Reconnecting to task\u2026', 'executing');
+      try {
+        if (window.BeaconConn) await window.BeaconConn.reconnectNow();
+        await _reconnectTaskStream(taskId, progressEl);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = '\u21bb Reconnect';
+      }
+    };
+  }
+
+  function hideTaskReconnectBtn(progressEl) {
+    if (!progressEl) return;
+    const btn = progressEl.querySelector('.task-reconnect-btn');
+    if (btn) btn.style.display = 'none';
   }
 
   // ── Stream SSE events from /agent/task/{id}/stream ────────
@@ -1924,10 +2123,21 @@ document.addEventListener('click', e => {
     try {
       const resp = await fetch(`/agent/task/${taskId}/stream`, { signal: ctrl.signal });
       if (!resp.ok) {
-        updateProgress(progressEl, `\u274c Stream error: HTTP ${resp.status}`, 'failed');
+        // Server is up but the task stream is gone (404 after restart/eviction,
+        // 5xx, …). Never dead-end: probe the task, then offer a manual retry.
+        updateProgress(progressEl,
+          `\u274c Stream error: HTTP ${resp.status} \u2014 use Reconnect to retry`, 'failed');
+        showTaskReconnectBtn(progressEl, taskId);
+        if (resp.status >= 500) {
+          if (window.BeaconConn) window.BeaconConn.notifyFailure(`stream HTTP ${resp.status}`);
+        }
         taskEventSource = null;
         return;
       }
+
+      if (window.BeaconConn) window.BeaconConn.notifySuccess();
+      hideTaskReconnectBtn(progressEl);
+      progressEl._taskRetries = 0;
 
       // The task is live — reveal the Stop button so the user can cancel it.
       wireStopButton(progressEl, taskId);
@@ -2179,26 +2389,40 @@ document.addEventListener('click', e => {
       }
     } catch (err) {
       if (err.name !== 'AbortError') {
-        // Bug 2 fix: on connection drop, retry up to 3 times with backoff
-        // instead of showing a dead "Connection error" state.
+        // Connection dropped mid-stream. Retry a few times quickly; if the
+        // server itself is down, hand off to the connection monitor which
+        // waits (with backoff + banner) until it is back, then re-attaches.
         const retryCount = (progressEl._taskRetries || 0) + 1;
         progressEl._taskRetries = retryCount;
         if (retryCount <= 3) {
           updateProgress(progressEl,
             `⚠️ Connection lost — reconnecting (${retryCount}/3)…`, 'executing');
+          showTaskReconnectBtn(progressEl, taskId);
           await new Promise(r => setTimeout(r, retryCount * 1500));
-          await _reconnectTaskStream(taskId, progressEl);
-        } else {
-          updateProgress(progressEl,
-            `❌ Connection error after 3 retries: ${err.message}`, 'failed');
           taskEventSource = null;
-          activeTaskByConversation.forEach((rec, sid) => {
-            if (rec.taskId === taskId) {
-              rec.done = true;
-              try { localStorage.removeItem('activeTask_' + sid); } catch(e) {}
-            }
-          });
+          await _reconnectTaskStream(taskId, progressEl);
+          return;
         }
+        // Quick retries exhausted → backend is probably down/restarting.
+        taskEventSource = null;
+        showTaskReconnectBtn(progressEl, taskId);
+        updateProgress(progressEl,
+          `⚠️ Server unreachable (${err.message}) — waiting for it to come back…`,
+          'executing');
+        if (window.BeaconConn) {
+          window.BeaconConn.notifyFailure('agent task stream dropped');
+          const back = await window.BeaconConn.waitForServer({
+            reason: 'agent task stream dropped',
+          });
+          if (back) {
+            progressEl._taskRetries = 0;
+            updateProgress(progressEl, '⏳ Server back — re-attaching to task…', 'executing');
+            await _reconnectTaskStream(taskId, progressEl);
+            return;
+          }
+        }
+        updateProgress(progressEl,
+          `❌ Connection error: ${err.message} — press ↻ Reconnect to retry`, 'failed');
       }
       taskEventSource = null;
     }
@@ -2208,7 +2432,23 @@ document.addEventListener('click', e => {
   async function _reconnectTaskStream(taskId, progressEl) {
     // Check backend first — if task is done, just poll for final status
     try {
-      const st = await (await fetch(`/agent/task/${taskId}`)).json();
+      const resp = await fetch(`/agent/task/${taskId}`);
+      if (window.BeaconConn) window.BeaconConn.notifySuccess();
+      if (resp.status === 404) {
+        // Server restarted and lost the in-memory task registry.
+        updateProgress(progressEl,
+          '\u274c Task no longer exists on the server (it was restarted). Re-run it to continue.',
+          'failed');
+        hideStopAgentBtn(progressEl);
+        activeTaskByConversation.forEach((rec, sid) => {
+          if (rec.taskId === taskId) {
+            rec.done = true;
+            try { localStorage.removeItem('activeTask_' + sid); } catch(e) {}
+          }
+        });
+        return;
+      }
+      const st = await resp.json();
       if (st.done) {
         if (st.status === 'completed' && st.result) {
           updateProgress(progressEl, '✅ Task completed', 'completed');
@@ -2225,7 +2465,18 @@ document.addEventListener('click', e => {
         hideStopAgentBtn(progressEl);
         return;
       }
-    } catch(e) { /* continue to reconnect */ }
+    } catch(e) {
+      // Status probe itself failed → the server is likely down. Let the
+      // connection monitor own the retry loop, then try again.
+      if (window.BeaconConn) {
+        window.BeaconConn.notifyFailure('task status probe failed');
+        updateProgress(progressEl,
+          '\u26a0\ufe0f Server unreachable \u2014 waiting to reconnect\u2026', 'executing');
+        showTaskReconnectBtn(progressEl, taskId);
+        const back = await window.BeaconConn.waitForServer({ reason: 'task status probe failed' });
+        if (!back) return;
+      }
+    }
     // Task still running — re-attach stream
     streamTaskEvents(taskId, progressEl);
   }
@@ -2394,6 +2645,7 @@ document.addEventListener('click', e => {
     _appendTaskProgress = appendTaskProgress;
     _updateTaskProgress = updateProgress;
     _cancelTask         = cancelTask;
+    _reconnectTaskStreamRef = _reconnectTaskStream;
     injectTaskToggle();
     interceptSend();
   }
@@ -2427,6 +2679,12 @@ async function recoverActiveTasksFromStorage() {
 
   for (const { taskId, sessionId } of entries) {
     try {
+      // Skip tasks we are already tracking with a live card in this tab
+      const tracked = activeTaskByConversation.get(sessionId);
+      if (tracked && tracked.taskId === taskId && !tracked.done &&
+          tracked.progressEl && tracked.progressEl.isConnected) {
+        continue;
+      }
       // Ask backend if the task is still alive
       const res = await fetch('/agent/task/' + taskId);
       if (!res.ok) {
@@ -2442,7 +2700,8 @@ async function recoverActiveTasksFromStorage() {
       }
 
       // Task is still running — register in the in-memory map if not already there
-      if (!activeTaskByConversation.has(sessionId)) {
+      const cur = activeTaskByConversation.get(sessionId);
+      if (!cur || cur.taskId !== taskId || cur.done) {
         activeTaskByConversation.set(sessionId, { taskId, progressEl: null, done: false });
       }
 

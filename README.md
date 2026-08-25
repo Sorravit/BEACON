@@ -290,7 +290,7 @@ python scripts/background_task.py --status
 | `TRANSFORMERS_OFFLINE` | Skip HuggingFace update checks | `1` (after first run) |
 | `AUTH_TOKEN` | Protect web UI with token-based login | empty (auth disabled) |
 | `LOCAL_PROJECT_PATHS` | Local project shortcuts injected into the system prompt so the agent reads local files first. Format: `name=/path,name=/path` | empty (no rules injected) |
-| `WEAVIATE_PORT` | Weaviate vector DB port | `8090` |
+| `WEAVIATE_PORT` | Weaviate vector DB port | `8099` |
 
 ---
 

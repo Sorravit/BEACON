@@ -70,7 +70,7 @@ class ToolManager(
     _EPHEMERAL_BLOCKED_TOOLS = frozenset({"memory_add_fact"})
 
     def __init__(self, vector_memory=None, mcp_manager=None, shared_browser=None,
-                 skill_manager=None, shared_context=None):
+                 skill_manager=None, shared_context=None, context_provider=None):
         self.tools: List[Dict[str, Any]] = []
         self.tool_handlers: Dict[str, Callable] = {}
         self._shared_browser = shared_browser
@@ -81,6 +81,10 @@ class ToolManager(
         self.browser = None
         self.page = None
         self._context = shared_context  # None or a BrowserContext from BrowserPool
+        # Lazy alternative to shared_context: a (possibly async) zero-arg callable
+        # returning a pooled BrowserContext. Resolved on the FIRST actual browser
+        # tool call, so a plain text chat turn never launches Chromium.
+        self._context_provider = context_provider
         self.playwright = None
         self.vector_memory = vector_memory
         self.mcp_manager = mcp_manager

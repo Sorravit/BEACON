@@ -59,7 +59,7 @@ import weaviate
 
 logger = logging.getLogger(__name__)
 
-WEAVIATE_URL = f"http://localhost:{_os.getenv('WEAVIATE_PORT', '8090')}"
+WEAVIATE_URL = f"http://localhost:{_os.getenv('WEAVIATE_PORT', '8099')}"
 LOCAL_EMBEDDING_MODEL = "all-MiniLM-L6-v2"
 
 
@@ -118,7 +118,7 @@ class VectorMemory:
 
             parsed = urlparse(self.weaviate_url)
             host = parsed.hostname or "localhost"
-            port = parsed.port or int(_os.getenv("WEAVIATE_PORT", "8090"))
+            port = parsed.port or int(_os.getenv("WEAVIATE_PORT", "8099"))
             grpc_port = int(_os.getenv("WEAVIATE_GRPC_PORT", "50051"))
 
             # ✅ ASYNC: use_async_with_local returns WeaviateAsyncClient, no I/O yet.

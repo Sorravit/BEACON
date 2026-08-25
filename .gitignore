@@ -78,3 +78,5 @@ mcp_config.json
 data/weaviate/*
 !data/weaviate/.gitkeep
 tmp_capture/
+# MCP lazy-start tool schema cache (regenerated automatically)
+.mcp_tools_cache.json

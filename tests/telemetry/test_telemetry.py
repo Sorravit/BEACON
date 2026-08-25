@@ -8,7 +8,7 @@ Tests verify ALL acceptance criteria:
   AC2 – session_id + total_duration_ms emitted via SessionReporter
   AC3 – per-tool-call duration emitted (record_tool_call + track_tool)
   AC4 – sample trace file present and valid
-  AC5 – no port conflicts with BEACON (8181) or Weaviate (8090)
+  AC5 – no port conflicts with BEACON (8181) or Weaviate (8099)
   AC6 – this test file (>= 5 test functions, all pass)
   AC7 – documentation file present
 
@@ -316,7 +316,7 @@ def test_sample_trace_file_exists_and_is_valid():
 
 
 # ═══════════════════════════════════════════════════════════════════════════
-# AC5 – Port design does not conflict with BEACON (8181) or Weaviate (8090)
+# AC5 – Port design does not conflict with BEACON (8181) or Weaviate (8099)
 # ═══════════════════════════════════════════════════════════════════════════
 
 @pytest.mark.skip(
@@ -325,7 +325,7 @@ def test_sample_trace_file_exists_and_is_valid():
     "docker-compose.telemetry.yml overlay is no longer shipped."
 )
 def test_docker_compose_telemetry_ports_no_conflict_with_beacon():
-    """AC5: docker-compose.telemetry.yml must not use ports 8181 or 8090."""
+    """AC5: docker-compose.telemetry.yml must not use ports 8181 or 8099."""
     compose_path = os.path.join(PROJECT_ROOT, "docker-compose.telemetry.yml")
     assert os.path.exists(compose_path), "docker-compose.telemetry.yml not found"
 
@@ -334,8 +334,8 @@ def test_docker_compose_telemetry_ports_no_conflict_with_beacon():
 
     assert "8181" not in content, \
         "docker-compose.telemetry.yml must NOT use port 8181 (BEACON)"
-    assert "8090" not in content, \
-        "docker-compose.telemetry.yml must NOT use port 8090 (Weaviate)"
+    assert "8099" not in content, \
+        "docker-compose.telemetry.yml must NOT use port 8099 (Weaviate)"
 
     for port in ["3200", "4317", "4318"]:
         assert port in content, f"Expected telemetry port {port}"

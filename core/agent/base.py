@@ -98,7 +98,7 @@ class AIAgent(MemoryMixin, SkillsMixin, ToolingMixin, ResponseMixin, Conversatio
                             len(self.skill_manager), ", ".join(self.skill_manager.names()))
 
             # Initialize vector memory (Weaviate) — optional, graceful if unavailable
-            weaviate_port = int(os.getenv("WEAVIATE_PORT", "8090"))
+            weaviate_port = int(os.getenv("WEAVIATE_PORT", "8099"))
             self.vector_memory = VectorMemory(
                 openai_api_key=self.config.api_key,
                 weaviate_url=f"http://localhost:{weaviate_port}",
@@ -160,10 +160,15 @@ class AIAgent(MemoryMixin, SkillsMixin, ToolingMixin, ResponseMixin, Conversatio
                 command = server_config.get("command")
                 args = server_config.get("args", [])
                 env = server_config.get("env", None)
+                # "lazy": true → register the server (tools visible to the model)
+                # but don't spawn its process until a tool of that server is
+                # actually called. Keeps browser-backed servers (Playwright)
+                # from opening Chrome at boot.
+                lazy = bool(server_config.get("lazy", False))
 
                 if command and self.mcp_manager:
-                    logger.info(f"Loading MCP server: {server_name}")
-                    success = await self.mcp_manager.add_server(server_name, command, args, env=env)
+                    logger.info(f"Loading MCP server: {server_name}{' (lazy)' if lazy else ''}")
+                    success = await self.mcp_manager.add_server(server_name, command, args, env=env, lazy=lazy)
                     if success:
                         logger.info(f"✅ MCP server {server_name} loaded")
                     else:

@@ -217,6 +217,9 @@ async def _tail_log(name: str, log_file: str, request: Request) -> AsyncGenerato
                     yield " " + json.dumps({"line": "", "done": True}) + "\n\n"
                     break
                 await asyncio.sleep(0.5)
+    except (asyncio.CancelledError, GeneratorExit):
+        # Client disconnect / server shutdown — normal, don't surface a traceback.
+        logger.debug(f"Log tail cancelled for task '{name}'")
     except Exception as e:
         yield " " + json.dumps({"line": f"[error reading log: {e}]", "done": True}) + "\n\n"
     finally:

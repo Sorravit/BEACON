@@ -8,6 +8,7 @@ import json
 import logging
 import os
 import re
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 from dataclasses import dataclass, field
 
@@ -17,6 +18,10 @@ _START_TIMEOUT = 30
 _REQUEST_TIMEOUT = 60
 _TOOL_CALL_TIMEOUT = 120
 
+# Tool schemas of lazily-started servers are cached here so the model can still
+# see (and call) their tools without the server process running.
+_TOOLS_CACHE_FILE = Path(os.getenv("MCP_TOOLS_CACHE", ".mcp_tools_cache.json"))
+
 
 @dataclass
 class MCPTool:
@@ -25,21 +30,77 @@ class MCPTool:
     input_schema: Dict[str, Any]
 
 
+def _read_tools_cache() -> Dict[str, Any]:
+    try:
+        if _TOOLS_CACHE_FILE.exists():
+            return json.loads(_TOOLS_CACHE_FILE.read_text())
+    except Exception as exc:
+        logger.debug("MCP tools cache unreadable: %s", exc)
+    return {}
+
+
+def _load_cached_tools(server_name: str) -> List[MCPTool]:
+    entry = _read_tools_cache().get(server_name) or []
+    return [
+        MCPTool(
+            name=t["name"],
+            description=t.get("description", ""),
+            input_schema=t.get("input_schema", {}),
+        )
+        for t in entry
+        if isinstance(t, dict) and "name" in t
+    ]
+
+
+def _save_cached_tools(server_name: str, tools: List[MCPTool]) -> None:
+    if not tools:
+        return
+    try:
+        cache = _read_tools_cache()
+        cache[server_name] = [
+            {"name": t.name, "description": t.description, "input_schema": t.input_schema}
+            for t in tools
+        ]
+        _TOOLS_CACHE_FILE.write_text(json.dumps(cache, indent=2))
+    except Exception as exc:
+        logger.debug("Could not write MCP tools cache: %s", exc)
+
+
 class MCPClient:
     """Async stdio MCP client — never blocks the event loop."""
 
-    def __init__(self, server_name: str, command: str, args: List[str], env: Optional[Dict[str, str]] = None):
+    def __init__(self, server_name: str, command: str, args: List[str],
+                 env: Optional[Dict[str, str]] = None, lazy: bool = False):
         self.server_name = server_name
         self.command = command
         self.args = args
         self.env = env  # extra env vars to pass to the subprocess
+        # lazy=True: don't spawn the subprocess at boot — start it on the first
+        # tool call. Keeps e.g. the Playwright MCP server (and the Chrome window
+        # it opens) out of the way until something actually needs a browser.
+        self.lazy = lazy
         self.process: Optional[asyncio.subprocess.Process] = None
         self.tools: List[MCPTool] = []
         self.request_id = 0
         self._stderr_task: Optional[asyncio.Task] = None
         self._lock: asyncio.Lock = asyncio.Lock()  # serialise send→read pairs per server
+        self._start_lock: asyncio.Lock = asyncio.Lock()
 
     # ── lifecycle ────────────────────────────────────────────────────────
+
+    @property
+    def is_running(self) -> bool:
+        return self.process is not None and self.process.returncode is None
+
+    async def ensure_started(self) -> bool:
+        """Start the server if it isn't running yet (idempotent, concurrency-safe)."""
+        if self.is_running:
+            return True
+        async with self._start_lock:
+            if self.is_running:
+                return True
+            logger.info("Lazily starting MCP server on first use: %s", self.server_name)
+            return await self.start()
 
     async def start(self) -> bool:
         try:
@@ -229,6 +290,7 @@ class MCPClient:
     async def stop(self):
         if self._stderr_task:
             self._stderr_task.cancel()
+            self._stderr_task = None
         if self.process:
             try:
                 self.process.terminate()
@@ -240,6 +302,9 @@ class MCPClient:
                     self.process.kill()
                 except Exception:
                     pass
+            finally:
+                # Drop the handle so is_running/ensure_started can respawn later.
+                self.process = None
 
 
 class MCPManager:
@@ -249,14 +314,43 @@ class MCPManager:
         self.clients: Dict[str, MCPClient] = {}
         self._safe_name_map: Dict[str, str] = {}
 
-    async def add_server(self, server_name: str, command: str, args: List[str], env: Optional[Dict[str, str]] = None) -> bool:
+    async def add_server(self, server_name: str, command: str, args: List[str],
+                         env: Optional[Dict[str, str]] = None, lazy: bool = False) -> bool:
         if server_name in self.clients:
             logger.warning(f"MCP server {server_name} already exists")
             return True
-        client = MCPClient(server_name, command, args, env=env)
+        client = MCPClient(server_name, command, args, env=env, lazy=lazy)
+
+        if lazy:
+            cached = _load_cached_tools(server_name)
+            if cached:
+                # Register with cached schemas — no subprocess, no browser window.
+                client.tools = cached
+                self.clients[server_name] = client
+                self._safe_name_map[client._safe_server_name] = server_name
+                logger.info(
+                    "MCP server %s registered lazily (%d cached tools, not started)",
+                    server_name, len(cached),
+                )
+                return True
+            # First run: start once only to discover the tool list, cache it,
+            # then shut the process back down so nothing lingers.
+            if await client.start():
+                _save_cached_tools(server_name, client.tools)
+                self.clients[server_name] = client
+                self._safe_name_map[client._safe_server_name] = server_name
+                await client.stop()
+                logger.info(
+                    "MCP server %s tool list cached (%d tools) — now idle until first use",
+                    server_name, len(client.tools),
+                )
+                return True
+            return False
+
         if await client.start():
             self.clients[server_name] = client
             self._safe_name_map[client._safe_server_name] = server_name
+            _save_cached_tools(server_name, client.tools)
             return True
         return False
 
@@ -293,7 +387,11 @@ class MCPManager:
             return json.dumps({"error": f"MCP server '{server_name}' not found. Available: {available}"})
 
         logger.info(f"Calling MCP tool: server={server_name}, tool={actual_tool_name}, args={arguments}")
-        result = await self.clients[server_name].call_tool(actual_tool_name, arguments)
+        client = self.clients[server_name]
+        # Lazily-registered servers are only spawned here — on real demand.
+        if not await client.ensure_started():
+            return json.dumps({"error": f"MCP server '{server_name}' failed to start"})
+        result = await client.call_tool(actual_tool_name, arguments)
         if result is None:
             return json.dumps({"error": f"Tool {actual_tool_name} on {server_name} returned no result"})
         return result
@@ -303,11 +401,11 @@ class MCPManager:
             logger.error(f"Cannot restart '{server_name}': not found. Available: {list(self.clients.keys())}")
             return False
         client = self.clients[server_name]
-        command, args, env = client.command, client.args, client.env
+        command, args, env, lazy = client.command, client.args, client.env, client.lazy
         logger.info(f"Restarting MCP server: {server_name}")
         await client.stop()
         del self.clients[server_name]
-        new_client = MCPClient(server_name, command, args, env=env)
+        new_client = MCPClient(server_name, command, args, env=env, lazy=lazy)
         if await new_client.start():
             self.clients[server_name] = new_client
             logger.info(f"MCP server {server_name} restarted with {len(new_client.tools)} tools")
@@ -318,13 +416,15 @@ class MCPManager:
     async def list_servers(self) -> List[Dict[str, Any]]:
         result = []
         for name, client in self.clients.items():
-            is_running = (
-                client.process is not None
-                and client.process.returncode is None
-            )
+            if client.is_running:
+                status = "running"
+            elif client.lazy:
+                status = "idle (lazy)"
+            else:
+                status = "stopped"
             result.append({
                 "name": name,
-                "status": "running" if is_running else "stopped",
+                "status": status,
                 "tools": len(client.tools),
             })
         return result

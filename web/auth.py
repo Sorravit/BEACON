@@ -3,6 +3,7 @@
 import os
 
 from fastapi import Request
+from starlette.types import ASGIApp, Receive, Scope, Send
 
 _AUTH_TOKEN = os.getenv("AUTH_TOKEN", "").strip()
 
@@ -34,14 +35,24 @@ async function login(e){
 </script></body></html>'''
 
 
-async def auth_middleware(request: Request, call_next):
+def _unauthorized_response(request: Request):
+    """Build the 401 response — login page for browsers, JSON for API clients."""
+    accept = request.headers.get("accept", "")
+    if "text/html" in accept:
+        from fastapi.responses import HTMLResponse as _HR
+        return _HR(content=_login_page_html(), status_code=401)
+    from fastapi.responses import JSONResponse as _JR
+    return _JR(status_code=401, content={"error": "Unauthorized — set AUTH_TOKEN in .env"})
+
+
+def _is_authorized(request: Request) -> bool:
     # Auth disabled if no token configured (dev mode)
     if not _AUTH_TOKEN:
-        return await call_next(request)
+        return True
     # Always allow health check (used by login page to verify token)
-    skip_paths = ["/health", "/static", "/images", "/favicon"]
-    if any(request.url.path.startswith(p) for p in skip_paths):
-        return await call_next(request)
+    skip_paths = ("/health", "/static", "/images", "/favicon")
+    if request.url.path.startswith(skip_paths):
+        return True
     # Extract token from Authorization header, cookie, or query param
     token = ""
     auth_header = request.headers.get("Authorization", "")
@@ -51,12 +62,34 @@ async def auth_middleware(request: Request, call_next):
         token = request.cookies.get("auth_token", "").strip()
     if not token:
         token = request.query_params.get("token", "").strip()
-    if token == _AUTH_TOKEN:
-        return await call_next(request)
-    # Unauthorized — return login page for browser, JSON for API
-    accept = request.headers.get("accept", "")
-    if "text/html" in accept:
-        from fastapi.responses import HTMLResponse as _HR
-        return _HR(content=_login_page_html(), status_code=401)
-    from fastapi.responses import JSONResponse as _JR
-    return _JR(status_code=401, content={"error": "Unauthorized — set AUTH_TOKEN in .env"})
+    return token == _AUTH_TOKEN
+
+
+class AuthMiddleware:
+    """
+    Pure-ASGI token gate.
+
+    Deliberately NOT a ``BaseHTTPMiddleware`` subclass: BaseHTTPMiddleware pumps
+    every response through an anyio memory stream inside a task group, which
+    breaks long-lived SSE endpoints (/events, /chat/stream) on shutdown — the
+    stream reader gets cancelled and uvicorn logs a large
+    ``CancelledError: Task cancelled, timeout graceful shutdown exceeded``
+    traceback for each open stream. A plain ASGI middleware passes ``send``
+    straight through, so streaming responses are never buffered or wrapped.
+    """
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http" or not _AUTH_TOKEN:
+            await self.app(scope, receive, send)
+            return
+
+        request = Request(scope, receive=receive)
+        if _is_authorized(request):
+            await self.app(scope, receive, send)
+            return
+
+        response = _unauthorized_response(request)
+        await response(scope, receive, send)

@@ -85,7 +85,7 @@ if _TELEMETRY_AVAILABLE:
 tracer = get_tracer("beacon.web") if _TELEMETRY_AVAILABLE else None
 
 from web import state
-from web.auth import auth_middleware
+from web.auth import AuthMiddleware
 from web.helpers import (
     _load_all_sessions,
     _rotate_bg_logs,
@@ -191,7 +191,10 @@ _output_dir.mkdir(exist_ok=True)
 app.mount("/images", StaticFiles(directory="output"), name="images")
 
 # ── Auth middleware ───────────────────────────────────────────────────────────
-app.middleware("http")(auth_middleware)
+# Pure-ASGI (not BaseHTTPMiddleware) so SSE streams aren't wrapped in an anyio
+# memory-stream task group — that wrapper is what produced the noisy
+# "CancelledError: timeout graceful shutdown exceeded" tracebacks on reload.
+app.add_middleware(AuthMiddleware)
 
 # ── Routers ───────────────────────────────────────────────────────────────────
 app.include_router(system_router.router)

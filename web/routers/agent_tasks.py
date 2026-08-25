@@ -209,17 +209,21 @@ async def agent_stream_task(task_id: str, request: Request):
     async def _gen():
         cursor = 0
         idle_ticks = 0
-        while True:
-            if await request.is_disconnected(): break
-            buf = st["event_buf"]
-            while cursor < len(buf):
-                yield "data: " + json.dumps(buf[cursor]) + "\n\n"
-                cursor += 1
-            if st["done"] and cursor >= len(st["event_buf"]): break
-            await asyncio.sleep(0.2)
-            idle_ticks += 1
-            if idle_ticks % 15 == 0:  # keepalive every ~3 s
-                yield ": keepalive\n\n"
+        try:
+            while True:
+                if await request.is_disconnected(): break
+                buf = st["event_buf"]
+                while cursor < len(buf):
+                    yield "data: " + json.dumps(buf[cursor]) + "\n\n"
+                    cursor += 1
+                if st["done"] and cursor >= len(st["event_buf"]): break
+                await asyncio.sleep(0.2)
+                idle_ticks += 1
+                if idle_ticks % 15 == 0:  # keepalive every ~3 s
+                    yield ": keepalive\n\n"
+        except (asyncio.CancelledError, GeneratorExit):
+            # Disconnect / shutdown — the task itself keeps running, client can re-stream.
+            return
     return StreamingResponse(_gen(), media_type="text/event-stream", headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
 
@@ -333,12 +337,17 @@ async def agent_orchestrate(req: OrchestrateRequest):
                 _orch_span_cm = None
         try:
             from main import ToolManager
-            # Phase 6 / #2: per-session browser context from the pool
-            _orch_browser_ctx = await state._shared_agent.browser_pool.get_context(session_id) if (session_id and state._shared_agent.browser_pool) else None
+            # Phase 6 / #2: per-session browser context from the pool (LAZY —
+            # resolved on the first browser tool call, not at task start, so
+            # non-browser orchestrations never open a window).
+            def _orch_ctx_provider(_sid=session_id):
+                pool = state._shared_agent.browser_pool if state._shared_agent else None
+                return pool.get_context(_sid) if (_sid and pool) else None
+
             tools = ToolManager(
                 vector_memory=state._shared_agent.vector_memory,
                 mcp_manager=state._shared_agent.mcp_manager,
-                shared_context=_orch_browser_ctx,
+                context_provider=_orch_ctx_provider,
                 skill_manager=state._shared_agent.skill_manager,
             )
             await tools.initialize()

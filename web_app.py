@@ -37,11 +37,25 @@ if __name__ == "__main__":
     parser.add_argument("--no-reload", action="store_true", help="Disable auto-reload")
     args = parser.parse_args()
 
+    # The agent writes files at runtime (scratch scripts in temp/, artifacts in
+    # output/, session JSON, logs, skills, vector-store data). Watching the whole
+    # repo makes the agent restart the server mid-task, e.g.
+    #   "StatReload detected changes in 'temp/build_clean.py'. Reloading..."
+    # which kills in-flight SSE streams. Watch only real source dirs, and
+    # explicitly exclude runtime-written paths.
+    _reload_dirs = [".", "web", "core", "api", "utils", "tools", "templates", "static"]
+    _reload_excludes = [
+        "temp/*", "output/*", "sessions/*", "logs/*", "skills/*", "data/*",
+        "comfyui/*", ".venv/*", "__pycache__/*", "*.pyc", "*.log", "*.json",
+    ]
+
     uvicorn.run(
         "web_app:app",
         host=args.host,
         port=args.port,
         reload=not args.no_reload,
+        reload_dirs=_reload_dirs,
+        reload_excludes=_reload_excludes,
         log_level="info",
         # Per-request access logging (GET /events, /tasks, /sessions polling)
         # floods the log and buries real signal. Chat-turn lifecycle logs in

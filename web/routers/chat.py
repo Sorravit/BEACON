@@ -203,12 +203,18 @@ async def _run_agent_bg(user_input: str, session_id: str, agent, model: Optional
 
     try:
         from main import ToolManager
-        # Phase 6 / #2: get per-session browser context from the pool
-        _browser_ctx = await agent.browser_pool.get_context(session_id) if agent.browser_pool else None
+        # Phase 6 / #2: per-session browser context from the pool.
+        # LAZY: pass a provider instead of awaiting get_context() here — awaiting
+        # it eagerly launched a headed Chromium on EVERY chat turn, even for
+        # plain text answers that never touch a browser tool. The provider is
+        # only invoked from _ensure_browser(), i.e. on the first browser_* call.
+        def _browser_ctx_provider(_sid=session_id, _agent=agent):
+            return _agent.browser_pool.get_context(_sid) if _agent.browser_pool else None
+
         per_request_tools = ToolManager(
             vector_memory=agent.vector_memory,
             mcp_manager=agent.mcp_manager,
-            shared_context=_browser_ctx,
+            context_provider=_browser_ctx_provider,
             skill_manager=agent.skill_manager,
         )
         await per_request_tools.initialize()
@@ -424,40 +430,48 @@ async def _reconnect_stream(session_id: str) -> AsyncGenerator[str, None]:
     logical_cursor = bg.get("trim_offset", 0)
     idle_ticks = 0
 
-    while True:
-        # FIX2: lazily pick up done_event if task not yet created at entry
-        if done_event is None:
-            done_event = bg.get("done_event")
-
-        buf = bg["event_buf"]
-        offset = bg.get("trim_offset", 0)
-
-        # Drain any new events since last iteration
+    try:
         while True:
-            list_idx = logical_cursor - offset
-            if list_idx < 0:
-                # trim_offset advanced past our cursor (shouldn't happen since we
-                # only trim after done, but guard defensively: jump to buf start).
-                logical_cursor = offset
-                list_idx = 0
-            if list_idx >= len(buf):
+            # FIX2: lazily pick up done_event if task not yet created at entry
+            if done_event is None:
+                done_event = bg.get("done_event")
+
+            buf = bg["event_buf"]
+            offset = bg.get("trim_offset", 0)
+
+            # Drain any new events since last iteration
+            while True:
+                list_idx = logical_cursor - offset
+                if list_idx < 0:
+                    # trim_offset advanced past our cursor (shouldn't happen since we
+                    # only trim after done, but guard defensively: jump to buf start).
+                    logical_cursor = offset
+                    list_idx = 0
+                if list_idx >= len(buf):
+                    break
+                ev = buf[list_idx]
+                logical_cursor += 1
+                yield " " + json.dumps(ev) + "\n\n"
+
+            task = bg.get("task")
+            is_done = (
+                (task is None or task.done())
+                and done_event is not None  # FIX2: guard stale-ref freeze
+                and done_event.is_set()
+            )
+            # Re-check buffer length (logical) after refreshing offset
+            buf_logical_end = bg.get("trim_offset", 0) + len(bg["event_buf"])
+            if is_done and logical_cursor >= buf_logical_end:
                 break
-            ev = buf[list_idx]
-            logical_cursor += 1
-            yield " " + json.dumps(ev) + "\n\n"
 
-        task = bg.get("task")
-        is_done = (
-            (task is None or task.done())
-            and done_event is not None  # FIX2: guard stale-ref freeze
-            and done_event.is_set()
-        )
-        # Re-check buffer length (logical) after refreshing offset
-        buf_logical_end = bg.get("trim_offset", 0) + len(bg["event_buf"])
-        if is_done and logical_cursor >= buf_logical_end:
-            break
-
-        await asyncio.sleep(0.25)
-        idle_ticks += 1
-        if idle_ticks % 8 == 0:
-            yield ": keepalive\n\n"
+            await asyncio.sleep(0.25)
+            idle_ticks += 1
+            if idle_ticks % 8 == 0:
+                yield ": keepalive\n\n"
+    except (asyncio.CancelledError, GeneratorExit):
+        # Client disconnected or the server is shutting down (reload / Ctrl+C).
+        # The agent keeps running in _run_agent_bg and the browser can resume via
+        # /chat/reconnect, so this is normal — swallow it instead of letting
+        # uvicorn log a full CancelledError traceback per open stream.
+        logger.debug("chat stream closed early for session %s", session_id)
+        return
