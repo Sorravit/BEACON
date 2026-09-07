@@ -107,6 +107,28 @@ def _resolve_endpoint(otlp_endpoint: str) -> str:
     return os.getenv("OTEL_EXPORTER_OTLP_ENDPOINT", otlp_endpoint)
 
 
+_FALSY = {"0", "false", "no", "off", ""}
+_TRUTHY = {"1", "true", "yes", "on"}
+
+
+def is_telemetry_enabled() -> bool:
+    """Master kill switch for the OTLP pipelines.
+
+    Disabled when either:
+      * ``OTEL_ENABLED`` is falsy (0/false/no/off/empty), or
+      * ``OTEL_SDK_DISABLED`` is truthy (the OTel spec-standard switch).
+
+    Defaults to enabled when neither variable is set, preserving the previous
+    behaviour.
+    """
+    if os.getenv("OTEL_SDK_DISABLED", "").strip().lower() in _TRUTHY:
+        return False
+    raw = os.getenv("OTEL_ENABLED")
+    if raw is None:
+        return True
+    return raw.strip().lower() not in _FALSY
+
+
 def setup_telemetry(
     service_name: str = "beacon",
     otlp_endpoint: str = DEFAULT_OTLP_ENDPOINT,
@@ -122,6 +144,14 @@ def setup_telemetry(
     global _provider, _logger_provider
     if _provider is not None:
         return _provider
+
+    if not is_telemetry_enabled():
+        logger.debug(
+            "OpenTelemetry disabled (OTEL_ENABLED=%s / OTEL_SDK_DISABLED=%s); "
+            "no OTLP exporters created",
+            os.getenv("OTEL_ENABLED"), os.getenv("OTEL_SDK_DISABLED"),
+        )
+        return None
 
     _suppress_recursive_loggers()
 
@@ -234,6 +264,9 @@ def install_print_bridge(
 ) -> None:
     """Forward ``print()`` output to the OTel logging pipeline (line-buffered)."""
     if getattr(install_print_bridge, "_installed", False):
+        return
+
+    if not is_telemetry_enabled():
         return
 
     setup_telemetry(service_name=service_name, otlp_endpoint=otlp_endpoint)

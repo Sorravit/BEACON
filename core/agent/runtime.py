@@ -61,7 +61,9 @@ from tools.manager import ToolManager
 try:
     from core.telemetry import record_llm_call, setup_telemetry, install_print_bridge
     from core.telemetry.context import get_session_id, get_reporter
-
+    # NOTE: do NOT evaluate the OTEL_ENABLED kill switch here — this module is
+    # imported before `.env` is loaded on the CLI path. The switch is enforced
+    # at runtime inside setup_telemetry()/install_print_bridge().
     _TELEMETRY_AVAILABLE = True
 except ImportError:
     _TELEMETRY_AVAILABLE = False

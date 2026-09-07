@@ -13,13 +13,17 @@ try:
     from core.telemetry import session_span_context, record_llm_call
     from core.telemetry import SessionReporter
     from core.telemetry.context import set_session_context, clear_session_context
-    from core.telemetry.tracer import install_print_bridge
-    _TELEMETRY_AVAILABLE = True
+    from core.telemetry.tracer import install_print_bridge, is_telemetry_enabled
+    # Telemetry is only "available" when the SDK imports AND the OTEL_ENABLED /
+    # OTEL_SDK_DISABLED kill switch allows it. Without this, the OTLP exporters
+    # would keep retrying against an unreachable collector.
+    _TELEMETRY_AVAILABLE = is_telemetry_enabled()
 except ImportError:
     def _init_tracer(): pass
     def _shutdown_tracer(): pass
     def get_tracer(*args, **kwargs): return None
     def install_print_bridge(): pass
+    def is_telemetry_enabled(): return False
 
     import contextlib as _cl
 

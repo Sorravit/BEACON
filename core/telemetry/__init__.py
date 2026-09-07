@@ -22,6 +22,7 @@ from .tracer import (
     init_tracer,
     setup_telemetry,
     install_print_bridge,
+    is_telemetry_enabled,
     get_tracer,
     shutdown,
     start_session_span,
@@ -55,6 +56,7 @@ __all__ = [
     "init_tracer",
     "setup_telemetry",
     "install_print_bridge",
+    "is_telemetry_enabled",
     "get_tracer",
     "shutdown",
     # session root span

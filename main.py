@@ -68,11 +68,16 @@ async def main():
             return 1
 
         # ── Boot telemetry BEFORE agent starts so every log/span is captured ──
+        # Config() above has already loaded .env, so OTEL_ENABLED is visible here.
         if _TELEMETRY_AVAILABLE:
             try:
-                setup_telemetry(service_name="beacon")
-                install_print_bridge()
-                logger.info("🔭 Telemetry initialised (OTLP → localhost:14318)")
+                from core.telemetry.tracer import is_telemetry_enabled
+                if not is_telemetry_enabled():
+                    logger.info("🔭 Telemetry disabled (OTEL_ENABLED=false)")
+                else:
+                    setup_telemetry(service_name="beacon")
+                    install_print_bridge()
+                    logger.info("🔭 Telemetry initialised (OTLP → localhost:14318)")
             except Exception as _tel_err:
                 logger.warning("Telemetry init failed (non-fatal): %s", _tel_err)
 
