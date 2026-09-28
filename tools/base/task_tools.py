@@ -13,6 +13,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+from tools.base.process_tree import kill_process_tree
+
 
 class TaskToolsMixin:
     async def _delegate_background_task(self, name: str, command: str, interval_seconds: str = "0"):
@@ -80,9 +82,9 @@ class TaskToolsMixin:
         try:
             with open(lockfile) as handle:
                 pid = int(handle.read().strip())
-            import signal as sig
-            os.kill(pid, sig.SIGTERM)
-            os.remove(lockfile)
+            await kill_process_tree(pid)
+            if os.path.exists(lockfile):
+                os.remove(lockfile)
             return f"✅ Background task '{name}' stopped (PID: {pid})."
         except Exception as exc:
             return f"Error stopping '{name}': {exc}"

@@ -116,6 +116,28 @@ def is_running(name: str) -> tuple[bool, int | None]:
     return False, None
 
 
+_current_proc: subprocess.Popen | None = None
+
+
+def kill_current_child(grace_seconds: float = 3.0):
+    """Terminate the running command's whole process group (shell + everything it spawned)."""
+    proc = _current_proc
+    if proc is None or proc.poll() is not None:
+        return
+    try:
+        os.killpg(proc.pid, signal.SIGTERM)
+    except (ProcessLookupError, PermissionError):
+        return
+    try:
+        proc.wait(timeout=grace_seconds)
+    except subprocess.TimeoutExpired:
+        pass
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        pass
+
+
 def run_once(name: str, command: str, session_id: str = None) -> int:
     """Run command, write PID, stream output line-by-line (intercept NOTIFY markers). Returns exit code."""
     log(name, f"▶ Running: {command}")
@@ -125,6 +147,9 @@ def run_once(name: str, command: str, session_id: str = None) -> int:
     # use 8 KB block-buffering, causing lines to be lost on SIGTERM).
     child_env = os.environ.copy()
     child_env["PYTHONUNBUFFERED"] = "1"
+    global _current_proc
+    # start_new_session: the command gets its own process group, so stopping the
+    # task can kill the shell AND every process it spawned via killpg().
     proc = subprocess.Popen(
         command,
         shell=True,
@@ -132,8 +157,9 @@ def run_once(name: str, command: str, session_id: str = None) -> int:
         stderr=subprocess.STDOUT,
         cwd=str(Path(__file__).parent.parent),
         env=child_env,
+        start_new_session=True,
     )
-    write_pid(name, proc.pid)
+    _current_proc = proc
     log(name, f"  PID: {proc.pid}")
 
     # Stream output line-by-line: write to log AND intercept NOTIFY markers
@@ -168,8 +194,16 @@ def start_loop(name: str, command: str, interval: int, max_runs: int, session_id
     - interval>0  → wait <interval> seconds after each run, then re-run
     - max_runs=-1 → loop forever
     """
-    signal.signal(signal.SIGINT, lambda s, f: (remove_lock(name), sys.exit(0)))
-    signal.signal(signal.SIGTERM, lambda s, f: (remove_lock(name), sys.exit(0)))
+    def _on_stop(signum, frame):
+        kill_current_child()
+        remove_lock(name)
+        sys.exit(0)
+
+    signal.signal(signal.SIGINT, _on_stop)
+    signal.signal(signal.SIGTERM, _on_stop)
+    # Lock holds the runner's PID (not the command's) so stopping reaches the
+    # runner, which then tears down the command's process group.
+    write_pid(name, os.getpid())
 
     log(name, "=" * 50)
     log(name, f"Task '{name}' started")
@@ -196,6 +230,7 @@ def start_loop(name: str, command: str, interval: int, max_runs: int, session_id
             log(name, f"💤 Next run in {interval}s...")
             time.sleep(interval)
     finally:
+        kill_current_child()
         remove_lock(name)
         log(name, f"Task '{name}' stopped. Total runs: {runs}")
         if session_id:

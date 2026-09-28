@@ -37,6 +37,8 @@ Design notes
 
 from __future__ import annotations
 
+import os
+
 import asyncio
 import inspect
 import logging
@@ -97,13 +99,23 @@ class ModelResult:
 
 async def _call_single_model(
     *,
-    client,                          # openai.OpenAI instance
+    client,                          # openai.AsyncOpenAI instance (default)
     model_id: str,
     messages: List[Dict[str, str]],
     temperature: float,
     max_tokens: int,
     timeout_secs: float,
+    api_key: Optional[str] = None,   # override key for this model's provider
+    base_url: Optional[str] = None,  # override base_url for this model's provider
 ) -> ModelResult:
+    # Build a per-call client when provider differs from the agent default
+    if base_url and base_url != getattr(client, 'base_url', None):
+        from openai import AsyncOpenAI as _AsyncOpenAI
+        client = _AsyncOpenAI(
+            base_url=base_url,
+            api_key=api_key or "",
+            timeout=timeout_secs + 30,
+        )
     """Run one non-streaming LLM call and return a :class:`ModelResult`."""
     loop = asyncio.get_running_loop()
     start = time.monotonic()
@@ -259,6 +271,10 @@ async def run_multi_model_inference(
     )
 
     # Launch all model calls concurrently — each gets its own message list copy
+    # Build per-model provider overrides so each model call hits the right endpoint.
+    # Falls back to agent default client when no providers block is configured.
+    _get_provider_fn = getattr(getattr(ai_agent, 'config', None) and ai_agent.config.models, 'get_provider', None)
+
     tasks = [
         _call_single_model(
             client=client,
@@ -267,6 +283,14 @@ async def run_multi_model_inference(
             temperature=temperature,
             max_tokens=max_tokens,
             timeout_secs=timeout_secs,
+            **(
+                {
+                    "base_url": _prov.resolved_base_url,
+                    "api_key": os.environ.get(_prov.api_key_env, ""),
+                }
+                if callable(_get_provider_fn) and (_prov := _get_provider_fn(mid)) is not None
+                else {}
+            ),
         )
         for mid in unique_ids
     ]

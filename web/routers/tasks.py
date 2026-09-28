@@ -10,6 +10,7 @@ from typing import AsyncGenerator
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import StreamingResponse
 
+from tools.base.process_tree import kill_process_tree
 from web.routers.events import _build_tasks_payload, _collect_notifications
 from web.logging_setup import logger
 
@@ -31,15 +32,14 @@ async def get_notifications():
 
 
 async def _kill_task(name: str) -> str:
-    import signal as _signal
     lockfile = f"/tmp/bg_task_{name}.lock"
     killed = False
 
     if os.path.exists(lockfile):
         try:
             pid = int(Path(lockfile).read_text().strip())
-            os.kill(pid, _signal.SIGTERM)
-            killed = True
+            # Kill the runner and every process it spawned, not just the one PID.
+            killed = await kill_process_tree(pid)
         except (ValueError, ProcessLookupError, PermissionError):
             pass
         try:

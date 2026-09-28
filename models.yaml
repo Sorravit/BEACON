@@ -5,38 +5,39 @@
 # providers:   Named endpoint configs.
 #              api_key_env  = the .env var that holds the secret.
 #              base_url_env = OPTIONAL .env var that OVERRIDES base_url.
-#                             Use this so private IPs / corporate URLs never
-#                             get committed to git — put the real URL in .env.
-#              enabled      = false means BEACON hides this provider from the
-#                             model picker. Users who never set the env var
-#                             won't see dead entries in the UI.
+#              enabled      = false hides provider from model picker.
 #              Secrets are NEVER stored here — only the var names.
 #
 # models:      Each model may declare a `provider:` field.
 #              Omit `provider:` → falls back to `default_provider`.
-#
-# default_provider: Used when a model has no `provider:` field.
 #
 # =============================================================================
 
 # ── Providers ─────────────────────────────────────────────────────────────────
 providers:
   ibm_ica:
-    base_url: https://sg.ica.ibm.com/ica/apis/v3   # public IBM ICA endpoint
-    base_url_env: ICA_BASE_URL                      # optional override via .env
-    api_key_env: OPENAI_API_KEY                     # secret lives in .env
+    base_url: https://sg.ica.ibm.com/ica/apis/v3
+    base_url_env: ICA_BASE_URL
+    api_key_env: ICA_API_KEY
     enabled: true
-    timeout: 0                                      # 0 = no limit
+    timeout: 0
+
+  ibm_se:
+    base_url: https://api.servicesessentials.ibm.com/v1
+    base_url_env: IBM_SE_BASE_URL
+    api_key_env: IBM_SE_API_KEY
+    enabled: true
+    timeout: 0
 
   local_ollama:
-    type: ollama                              # triggers auto-detect on startup
-    base_url: http://localhost:11434/v1             # safe default (localhost)
-    base_url_env: OLLAMA_BASE_URL                   # override → e.g. http://192.168.1.176:11434/v1
-    api_key_env: OLLAMA_API_KEY                     # .env: OLLAMA_API_KEY=ollama
-    enabled: false                                  # OFF by default — set OLLAMA_ENABLED=true in .env
+    type: ollama
+    base_url: http://localhost:11434/v1
+    base_url_env: OLLAMA_BASE_URL
+    api_key_env: OLLAMA_API_KEY
+    enabled: false
     timeout: 120
     extra:
-      think: false                                  # Qwen3 thinking mode off
+      think: false
     context_window_overrides:
       ornith-35b:latest: 150000
       hf.co/deepreinforce-ai/Ornith-1.0-35B-GGUF:latest: 150000
@@ -44,82 +45,213 @@ providers:
       llava:7b: 150000
     vision_models:
       - llava:7b
+
+  aliyun_qwen:
+    base_url: https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1
+    base_url_env: ALIYUN_BASE_URL
+    api_key_env: ALIYUN_API_KEY
+    enabled: true
+    timeout: 0
+
 default_provider: ibm_ica
 
 # ── Models ────────────────────────────────────────────────────────────────────
 models:
-  # --- Anthropic ---
+
+  # ===========================================================================
+  # IBM ICA  (sg.ica.ibm.com)  —  model ids use "global/" prefix
+  # ===========================================================================
+
+  # --- Anthropic via ICA ---
   - id: global/anthropic.claude-sonnet-4-6
-    label: Claude Sonnet 4.6 (Extended Thinking)
+    label: "Claude Sonnet 4.6 [ICA]"
     description: Extended Thinking enabled. Requires max_tokens > 16000.
     provider: ibm_ica
     extended_thinking: true
 
   - id: global/anthropic.claude-sonnet-4-5-20250929-v1:0
-    label: Claude Sonnet 4.5
+    label: "Claude Sonnet 4.5 [ICA]"
     provider: ibm_ica
 
   - id: global/anthropic.claude-haiku-4-5-20251001-v1:0
-    label: Claude Haiku 4.5
-    description: Fast and lightweight Claude model. Extended Thinking enabled. Requires max_tokens > 16000.
+    label: "Claude Haiku 4.5 [ICA]"
+    description: Fast and lightweight. Extended Thinking enabled. Requires max_tokens > 16000.
     provider: ibm_ica
     extended_thinking: true
 
-  # global/claude-sonnet-4-20250514  — REMOVED: invalid security token
-  # global/claude-3-7-sonnet-1       — REMOVED: sunset by IBM ICA (DS5623)
-
-  # --- OpenAI ---
-  #  - id: global/gpt-5
-  #    label: GPT-5
-  #    description: Requires max_completion_tokens instead of max_tokens. Temperature must be default (1).
-  #    provider: ibm_ica
-  #    use_max_completion_tokens: true
-  #    no_temperature: true
-
+  # --- OpenAI via ICA ---
   - id: global/gpt-5.1-chat
-    label: GPT-5.1 Chat
+    label: "GPT-5.1 Chat [ICA]"
     provider: ibm_ica
 
-  #  - id: global/o3-mini
-  #    label: o3 Mini
-  #    description: Does not support temperature parameter.
-  #    provider: ibm_ica
-  #    no_temperature: true
-
-  # --- Meta ---
+  # --- Meta via ICA ---
   - id: global/meta-llama/llama-4-maverick-17b-128e-instruct-fp8
-    label: Llama 4 Maverick 17B
+    label: "Llama 4 Maverick 17B [ICA]"
     description: Meta Llama 4 Maverick, 17B parameters, FP8 quantized.
     provider: ibm_ica
 
   - id: global/meta-llama/llama-3-3-70b-instruct
-    label: Llama 3.3 70B Instruct
+    label: "Llama 3.3 70B Instruct [ICA]"
     provider: ibm_ica
 
-  # global/meta-llama/llama-3-1-70b-instruct — REMOVED: not found / deprecated on IBM ICA
-
-  # --- Mistral ---
+  # --- Mistral via ICA ---
   - id: global/mistralai/mistral-medium-2505
-    label: Mistral Medium (May 2025)
+    label: "Mistral Medium (May 2025) [ICA]"
     provider: ibm_ica
 
-  # --- IBM ---
+  # --- IBM via ICA ---
   - id: global/ibm/granite-4-h-small
-    label: IBM Granite 4 Small
+    label: "IBM Granite 4 Small [ICA]"
     provider: ibm_ica
 
-  # --- Salesforce ---
-  #  - id: global/SALESFORCE-1
-  #    label: Salesforce-1
-  #    provider: ibm_ica
+  # ===========================================================================
+  # IBM Services Essentials  (api.servicesessentials.ibm.com)  —  no "global/" prefix
+  # ===========================================================================
 
-  # --- Embeddings (not for chat) ---
-  # global/scribeflow/embeddings — embeddings only, excluded from chat model list
+  # --- Anthropic via SE ---
+  - id: claude-sonnet-4-6
+    label: "Claude Sonnet 4.6 [SE]"
+    description: "Claude Sonnet 4.6 via IBM SE. 1M context / 128k output."
+    context: 1000000
+    provider: ibm_se
+
+  - id: claude-haiku-4-5
+    label: "Claude Haiku 4.5 [SE]"
+    description: "Fast lightweight Claude via IBM SE. 200k context / 64k output."
+    context: 200000
+    provider: ibm_se
+
+  - id: claude-sonnet-5
+    label: "Claude Sonnet 5 [SE]"
+    description: "Claude Sonnet 5 via IBM SE. 1M context / 32k output."
+    context: 1000000
+    max_output: 32000
+    provider: ibm_se
+
+  - id: claude-opus-4-6
+    label: "Claude Opus 4.6 [SE]"
+    description: "Most powerful Claude via IBM SE. 1M context / 128k output."
+    context: 1000000
+    provider: ibm_se
+
+  - id: claude-opus-4-8
+    label: "Claude Opus 4.8 [SE]"
+    description: "Claude Opus 4.8 via IBM SE. 1M context / 32k output."
+    context: 1000000
+    max_output: 32000
+    fixed_temperature: 1.0
+    provider: ibm_se
+
+  - id: claude-opus-5
+    label: "Claude Opus 5 [SE]"
+    description: "Claude Opus 5 via IBM SE. 1M context / 32k output."
+    context: 1000000
+    max_output: 128000
+    fixed_temperature: 1.0
+    provider: ibm_se
+
+  # --- OpenAI via SE ---
+  - id: gpt-5.1
+    label: "GPT-5.1 [SE]"
+    description: "GPT-5.1 via IBM SE. 272k context / 128k output."
+    context: 272000
+    provider: ibm_se
+
+  - id: gpt-5.4
+    label: "GPT-5.4 [SE]"
+    context: 1050000
+    provider: ibm_se
+
+  - id: gpt-5.6-terra
+    label: "GPT-5.6 Terra [SE]"
+    context: 922000
+    fixed_temperature: 1.0
+    provider: ibm_se
+
+  - id: gpt-5.6-sol
+    label: "GPT-5.6 Sol [SE]"
+    context: 922000
+    fixed_temperature: 1.0
+    provider: ibm_se
+
+  - id: gpt-5.6-luna
+    label: "GPT-5.6 Luna [SE]"
+    context: 922000
+    fixed_temperature: 1.0
+    provider: ibm_se
+
+  # --- Google via SE ---
+  - id: gemini-3.5-flash
+    label: "Gemini 3.5 Flash [SE]"
+    description: "Google Gemini 3.5 Flash via IBM SE. 1M context / 65k output."
+    context: 1048576
+    provider: ibm_se
+
+  - id: gemini-3.6-flash
+    label: "Gemini 3.6 Flash [SE]"
+    context: 1048576
+    provider: ibm_se
+
+  - id: gemini-3.7-flash
+    label: "Gemini 3.7 Flash [SE]"
+    context: 1048576
+    provider: ibm_se
+
+  # --- Meta via SE ---
+  - id: meta-llama/llama-3-3-70b-instruct
+    label: "Llama 3.3 70B [SE]"
+    provider: ibm_se
+
+  - id: meta-llama/llama-4-maverick-17b-128e-instruct-fp8
+    label: "Llama 4 Maverick 17B [SE]"
+    provider: ibm_se
+
+  # --- Mistral via SE ---
+  - id: mistral-medium-2505
+    label: "Mistral Medium 2505 [SE]"
+    provider: ibm_se
+
+  # --- IBM via SE ---
+  - id: ibm/granite-4-h-small
+    label: "IBM Granite 4 Small [SE]"
+    context: 20480
+    provider: ibm_se
+
+  # --- Google Gemma via SE ---
+  - id: gemma-4-26b-a4b-it
+    label: "Gemma 4 26B [SE]"
+    provider: ibm_se
+
+  # ===========================================================================
+  # Alibaba MaaS token-plan  (compatible-mode/v1)  —  reasoning models
+  # NOTE: thinking is on by default; served in separate `reasoning_content`
+  #       field. Allow generous max_tokens or replies may truncate.
+  # ===========================================================================
+
+  - id: qwen3.8-max
+    label: "Qwen3.8 Max [Aliyun]"
+    description: "Flagship Qwen3.8 Max via Alibaba MaaS. Reasoning model."
+    context: 983616
+    provider: aliyun_qwen
+
+  - id: qwen3.7-max
+    label: "Qwen3.7 Max [Aliyun]"
+    description: "Qwen3.7 Max via Alibaba MaaS. Reasoning model."
+    context: 983616
+    provider: aliyun_qwen
+
+  - id: qwen3.6-flash
+    label: "Qwen3.6 Flash [Aliyun]"
+    description: "Fast lightweight Qwen3.6 Flash via Alibaba MaaS. Reasoning model."
+    context: 983616
+    provider: aliyun_qwen
+
 
 # ── Role defaults (used by the multi-agent orchestrator) ─────────────────────
 roles:
+  chat:       global/anthropic.claude-sonnet-4-6
   researcher: global/gpt-5.1-chat
-  verifier: global/anthropic.claude-sonnet-4-5-20250929-v1:0
-  planner: global/gpt-5.1-chat
-  engineer: global/anthropic.claude-sonnet-4-6
-  devops: global/anthropic.claude-sonnet-4-6
+  verifier:   global/anthropic.claude-sonnet-4-5-20250929-v1:0
+  planner:    global/gpt-5.1-chat
+  engineer:   global/anthropic.claude-sonnet-4-6
+  devops:     global/anthropic.claude-sonnet-4-6

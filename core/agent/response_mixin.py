@@ -193,11 +193,24 @@ class ResponseMixin:
                 # Reset per-iteration live-streaming flag (each LLM call is independent).
                 _live_streamed = False
 
+                # Per-model max_output cap: some SE models (e.g. opus-4-8,
+                # opus-5, sonnet-5) have a lower output limit than the global
+                # AI_MAX_TOKENS default. Use the model registry value when set.
+                _model_info = self.config.models.get(effective_model)
+                _model_max_out = getattr(_model_info, 'max_output', None)
+                _effective_max_tokens = (
+                    min(_model_max_out, self.config.max_tokens)
+                    if _model_max_out else self.config.max_tokens
+                )
+                # Use fixed_temperature if the model requires it (e.g. claude-opus-4-8,
+                # claude-opus-5 only accept temperature=1; any other value → HTTP 400).
+                _fixed_temp = getattr(_model_info, 'fixed_temperature', None)
+                _effective_temperature = _fixed_temp if _fixed_temp is not None else self.config.temperature
                 params = {
                     "model": effective_model,
                     "messages": conv,
-                    "temperature": self.config.temperature,
-                    "max_tokens": self.config.max_tokens
+                    "temperature": _effective_temperature,
+                    "max_tokens": _effective_max_tokens
                 }
 
                 # NO tools parameter - use prompt-based approach instead

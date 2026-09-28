@@ -73,6 +73,11 @@ class ModelInfo:
     label: str
     description: str = ""
     context: Optional[int] = None
+    max_output: Optional[int] = None
+    # When set, this temperature is used instead of the global AI_TEMPERATURE.
+    # Required by models like claude-opus-4-8 / claude-opus-5 that only accept
+    # temperature=1 and reject any other value with HTTP 400.
+    fixed_temperature: Optional[float] = None
     tags: tuple = field(default_factory=tuple)
     # True when this entry was discovered from the live API (not in models.yaml)
     dynamic: bool = False
@@ -83,6 +88,8 @@ class ModelInfo:
             "label": self.label,
             "description": self.description,
             "context": self.context,
+            "max_output": self.max_output,
+            "fixed_temperature": self.fixed_temperature,
             "tags": list(self.tags),
             "dynamic": self.dynamic,
         }
@@ -221,8 +228,6 @@ def fetch_live_models_sync(
         data = _json.loads(raw)
     except urllib.error.HTTPError as exc:
         if exc.code == 403:
-            # IBM ICA: this API key can call chat/completions but is not
-            # permitted to list models.  Expected — log at DEBUG, not WARNING.
             logger.debug(
                 "Dynamic model listing HTTP 403 from %s — "
                 "/models endpoint not permitted for this API key "
@@ -260,8 +265,6 @@ def _parse_live_models(
     data: object, prefix_filters: Optional[List[str]] = None
 ) -> List[ModelInfo]:
     """Parse raw JSON from a /models endpoint into ModelInfo objects."""
-    # OpenAI /models shape: {"object": "list", "data": [{...}, ...]}
-    # Some providers wrap differently; handle both.
     entries: List[object] = []
     if isinstance(data, dict):
         entries = data.get("data") or data.get("models") or []
@@ -316,7 +319,7 @@ async def fetch_live_models_async(
                     base_url, api_key, timeout, prefix_filters
                 ),
             ),
-            timeout=timeout + 2,  # outer guard: executor + network latency
+            timeout=timeout + 2,
         )
     except asyncio.TimeoutError:
         logger.warning(
@@ -349,18 +352,11 @@ def _merge_live_into_static(
 
 
 # ---------------------------------------------------------------------------
-# ModelRegistry
-# ---------------------------------------------------------------------------
-
-
-
-# ---------------------------------------------------------------------------
 # Ollama auto-detect helpers
 # ---------------------------------------------------------------------------
 
 def _probe_ollama(base_url: str, timeout: float = 1.5) -> list:
-    """Probe Ollama /api/tags — returns list of model dicts or [] if unreachable.
-    Strips trailing /v1 so it hits the Ollama native API, not the OpenAI compat layer."""
+    """Probe Ollama /api/tags — returns list of model dicts or [] if unreachable."""
     import urllib.request as _req
     import json as _json
     root = base_url.rstrip("/")
@@ -374,16 +370,15 @@ def _probe_ollama(base_url: str, timeout: float = 1.5) -> list:
 
 
 def _auto_detect_ollama(registry: "ModelRegistry", provider: "ProviderConfig") -> bool:
-    """Probe provider and auto-register all models found on the Ollama server.
-    Returns True if server was reachable, False otherwise (silent fail)."""
+    """Probe provider and auto-register all models found on the Ollama server."""
     base_url = provider.resolved_base_url
     found = _probe_ollama(base_url)
     if not found:
         return False
 
     logger.info("\U0001f7e2 Ollama auto-detected at %s — %d model(s)", base_url, len(found))
-    provider.enabled = True          # flip ON so to_public_list shows it
-    provider._auto_detected = True   # extra flag
+    provider.enabled = True
+    provider._auto_detected = True
 
     for m in found:
         model_id = m.get("model") or m.get("name", "")
@@ -410,18 +405,14 @@ def _auto_detect_ollama(registry: "ModelRegistry", provider: "ProviderConfig") -
             registry._model_provider_map[model_id] = provider.name
             logger.info("  \u2937 registered: %s  ctx=%s  tags=%s", model_id, ctx, tags)
         else:
-            # Static entry already exists — ensure provider map is wired up
             registry._model_provider_map[model_id] = provider.name
             logger.info("  \u2937 confirmed static: %s", model_id)
 
     return True
 
-class ModelRegistry:
-    """In-memory view of ``models.yaml`` with safe lookups and role defaults.
 
-    Optionally enriched with live model data from the ICA / OpenAI-compatible
-    ``GET /models`` endpoint when ``DYNAMIC_MODEL_LISTING_ENABLED=true``.
-    """
+class ModelRegistry:
+    """In-memory view of ``models.yaml`` with safe lookups and role defaults."""
 
     def __init__(
         self,
@@ -437,12 +428,9 @@ class ModelRegistry:
         self._role_defaults = dict(role_defaults)
         self._default_model = default_model
         self.source = source
-        # Provider registry (None = providers block absent in models.yaml)
         self._providers: Dict[str, 'ProviderConfig'] = providers or {}
         self._default_provider: str = default_provider
         self._model_provider_map: Dict[str, str] = model_provider_map or {}
-
-    # ── construction ─────────────────────────────────────────────────────────
 
     @classmethod
     def _prepare_registry_data(
@@ -473,7 +461,6 @@ class ModelRegistry:
             or (static_models[0].id if static_models else _FALLBACK_DEFAULT)
         )
 
-        # Ensure the default and any env model are always selectable.
         known_ids = {m.id for m in static_models}
         for extra in (default_model, env_default):
             if extra and extra not in known_ids:
@@ -490,24 +477,11 @@ class ModelRegistry:
         path: Optional[os.PathLike | str] = None,
         env_default: Optional[str] = None,
     ) -> "ModelRegistry":
-        """Load the registry from ``models.yaml``, optionally merging live models.
-
-        When ``DYNAMIC_MODEL_LISTING_ENABLED=true`` this makes a *synchronous*
-        HTTP call to ``GET {OPENAI_BASE_URL}/models``, guarded by
-        ``DYNAMIC_MODEL_LISTING_TIMEOUT_SECS`` (default 10 s).  On any failure
-        the static registry is used as-is (silent fallback).
-
-        Args:
-            path: Optional explicit path.  Defaults to ``$MODELS_CONFIG_FILE``
-                or ``models.yaml`` in the working directory.
-            env_default: Model id from the environment (e.g. ``AI_MODEL``) used
-                as the default when the YAML omits one.
-        """
+        """Load the registry from ``models.yaml``, optionally merging live models."""
         registry_path, data, static_models, default_model = cls._prepare_registry_data(
             path, env_default
         )
 
-        # ── Dynamic listing (sync path, used at startup) ──────────────────
         all_models = static_models
         if _dynamic_listing_enabled():
             base_url = os.getenv("OPENAI_BASE_URL", "").rstrip("/")
@@ -537,18 +511,9 @@ class ModelRegistry:
             default_provider=default_provider,
             model_provider_map=model_provider_map,
         )
-        # ── Ollama auto-detect ─────────────────────────────────────────────────
-        # Probe every provider with type=ollama. If alive → models registered,
-        # provider.enabled flipped True. If unreachable → silent, ≤1.5s overhead.
-        # ── Ollama auto-detect ─────────────────────────────────────────────────
-        # FIX: probe ALL ollama providers regardless of enabled state.
-        # `not _prov.enabled` was blocking auto-detect when OLLAMA_ENABLED=true
-        # was set in .env (provider already enabled=True before probe ran).
+
         for _pname, _prov in registry._providers.items():
             if getattr(_prov, "_provider_type", "") == "ollama":
-                # Only probe if user explicitly opted in via OLLAMA_ENABLED=true
-                # (or the provider-specific variant e.g. LOCAL_OLLAMA_ENABLED=true).
-                # If not set / false → skip entirely, zero startup cost.
                 _parts = _pname.upper().split("_")
                 _candidates = [f"{_pname.upper()}_ENABLED"]
                 if len(_parts) > 1:
@@ -564,7 +529,7 @@ class ModelRegistry:
                         "Ollama provider '%s' skipped — set %s=true to enable auto-detect",
                         _pname, _candidates[0],
                     )
-        # ──────────────────────────────────────────────────────────────────────
+
         logger.info(
             "Model registry loaded: %d models (%d static, %d dynamic), default=%s (%s)",
             len(all_models),
@@ -581,11 +546,7 @@ class ModelRegistry:
         path: Optional[os.PathLike | str] = None,
         env_default: Optional[str] = None,
     ) -> "ModelRegistry":
-        """Async variant of :meth:`load` — preferred when called from the event loop.
-
-        Uses :func:`fetch_live_models_async` so the event loop is never blocked
-        during the live API call.
-        """
+        """Async variant of :meth:`load`."""
         registry_path, data, static_models, default_model = cls._prepare_registry_data(
             path, env_default
         )
@@ -628,32 +589,20 @@ class ModelRegistry:
         )
         return registry
 
-
     @staticmethod
     def _parse_providers(data: Dict[str, object]):
-        """Parse optional ``providers:`` block from models.yaml.
-
-        Returns (providers_dict, default_provider_name, model_provider_map).
-        All three are empty/default-safe when the block is absent so old
-        models.yaml files without a providers section keep working.
-        """
+        """Parse optional ``providers:`` block from models.yaml."""
         providers: Dict[str, "ProviderConfig"] = {}
         raw_providers = data.get("providers")
         if isinstance(raw_providers, dict):
             for name, cfg in raw_providers.items():
                 if not isinstance(cfg, dict):
                     continue
-                # enabled: check yaml first, then override via .env.
-                # Tries two env var names in order:
-                #   1. Full provider name:  LOCAL_OLLAMA_ENABLED
-                #   2. Short suffix:        OLLAMA_ENABLED  (strips leading word)
-                # This lets users write the intuitive OLLAMA_ENABLED=true in .env.
                 yaml_enabled = cfg.get("enabled", True)
-                # Build candidate env var names: LOCAL_OLLAMA_ENABLED, OLLAMA_ENABLED
                 parts = name.upper().split("_")
                 candidates = [f"{name.upper()}_ENABLED"]
                 if len(parts) > 1:
-                    candidates.append(f"{parts[-1]}_ENABLED")  # short form e.g. OLLAMA_ENABLED
+                    candidates.append(f"{parts[-1]}_ENABLED")
                 env_flag = ""
                 for _cand in candidates:
                     _val = os.environ.get(_cand, "").strip().lower()
@@ -666,7 +615,6 @@ class ModelRegistry:
                     resolved_enabled = False
                 else:
                     resolved_enabled = bool(yaml_enabled)
-                # tag with provider type for auto-detect routing
                 _ptype = str(cfg.get("type", ""))
                 providers[name] = ProviderConfig(
                     name=name,
@@ -681,7 +629,6 @@ class ModelRegistry:
 
         default_provider = str(data.get("default_provider", "ibm_ica"))
 
-        # Map model_id → provider name from the models list
         model_provider_map: Dict[str, str] = {}
         raw_models = data.get("models")
         if isinstance(raw_models, list):
@@ -702,12 +649,19 @@ class ModelRegistry:
                 continue
             model_id = str(entry["id"]).strip()
             tags = entry.get("tags") or []
+            # Parse optional fixed_temperature — models like claude-opus-4-8 /
+            # claude-opus-5 only accept temperature=1; sending any other value
+            # causes IBM SE to return HTTP 400 (litellm.UnsupportedParamsError).
+            _ft = entry.get("fixed_temperature")
+            fixed_temperature = float(_ft) if _ft is not None else None
             models.append(
                 ModelInfo(
                     id=model_id,
                     label=str(entry.get("label") or model_id),
                     description=str(entry.get("description") or ""),
                     context=entry.get("context"),
+                    max_output=entry.get("max_output") or None,
+                    fixed_temperature=fixed_temperature,
                     tags=tuple(str(t) for t in tags),
                     dynamic=False,
                 )
@@ -732,8 +686,6 @@ class ModelRegistry:
                 roles[str(role)] = model_id
         return roles
 
-    # ── lookups ──────────────────────────────────────────────────────────────
-
     @property
     def default_model(self) -> str:
         return self._default_model
@@ -748,18 +700,11 @@ class ModelRegistry:
         return self._models.get(model_id)
 
     def model_for_role(self, role: Optional[str]) -> str:
-        """Return the configured default model for a role (or the global default)."""
         if role and role in self._role_defaults:
             return self._role_defaults[role]
         return self._default_model
 
     def resolve(self, requested: Optional[str], role: Optional[str] = None) -> str:
-        """Resolve a requested model id to a valid, registered model.
-
-        Resolution order: explicit valid request → role default → global default.
-        This guarantees the returned id is always selectable, so a stale or
-        invalid client selection degrades gracefully instead of erroring.
-        """
         if self.has(requested):
             return requested  # type: ignore[return-value]
         if requested:
@@ -767,19 +712,6 @@ class ModelRegistry:
         return self.model_for_role(role)
 
     def resolve_many(self, requested: List[str]) -> List[str]:
-        """Resolve a list of model ids, discarding any that are not registered.
-
-        If **none** of the ids resolve, returns ``[self.default_model]`` so
-        callers always get at least one valid model.
-
-        De-duplicates while preserving the original order.
-
-        Args:
-            requested: Raw list of model ids from the client / API.
-
-        Returns:
-            De-duplicated list of valid, registered model ids.
-        """
         seen: set = set()
         valid: List[str] = []
         for mid in requested:
@@ -797,37 +729,17 @@ class ModelRegistry:
             return [self._default_model]
         return valid
 
-    # ── provider resolution ──────────────────────────────────────────────────
-
     def get_provider(self, model_id: str) -> "Optional[ProviderConfig]":
-        """Return the ProviderConfig for a given model id.
-
-        Resolution order:
-        1. model's explicit ``provider:`` field in models.yaml
-        2. ``default_provider`` from models.yaml
-        3. ``None`` when no providers block present (caller falls back to .env)
-        """
         if not self._providers:
-            return None  # providers block absent — backward-compatible fallback
+            return None
         prov_name = self._model_provider_map.get(model_id, self._default_provider)
         return self._providers.get(prov_name)
 
-    # ── serialisation ────────────────────────────────────────────────────────
-
     def to_public_list(self) -> List[Dict[str, object]]:
-        """Return serialised model list, excluding models from disabled providers.
-
-        A provider is disabled when its ``enabled`` flag is False (set in
-        models.yaml or overridden by e.g. ``OLLAMA_ENABLED=false`` in .env).
-        This keeps the model picker clean for users who haven't configured
-        optional providers.
-        """
         result = []
         for m in self._models.values():
-            # Resolve which provider this model belongs to
             prov_name = self._model_provider_map.get(m.id, self._default_provider)
             provider = self._providers.get(prov_name)
-            # If providers block is absent (legacy yaml) always include
             if provider is not None and not provider.enabled and not getattr(provider, '_auto_detected', False):
                 continue
             result.append(m.to_dict())
