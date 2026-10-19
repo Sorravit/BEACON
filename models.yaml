@@ -106,45 +106,54 @@ models:
 
   # ===========================================================================
   # IBM Services Essentials  (api.servicesessentials.ibm.com)  —  no "global/" prefix
+  # Verified against /v1/models on 2025-07-10
+  # REMOVED: claude-opus-4-6, claude-opus-4-8, claude-opus-5 (not available)
+  # FIXED:   mistral-medium-2505 → watsonx/mistralai/mistral-medium-2505
+  # ADDED:   claude-haiku-5-5, claude-sonnet-5-5, claude-opus-5-5, gpt-6-luna, gpt-6.1-sol,
+  #          nvidia/llama-3.3-nemotron-super
   # ===========================================================================
 
   # --- Anthropic via SE ---
-  - id: claude-sonnet-4-6
-    label: "Claude Sonnet 4.6 [SE]"
-    description: "Claude Sonnet 4.6 via IBM SE. 1M context / 128k output."
-    context: 1000000
-    provider: ibm_se
-
   - id: claude-haiku-4-5
     label: "Claude Haiku 4.5 [SE]"
     description: "Fast lightweight Claude via IBM SE. 200k context / 64k output."
     context: 200000
+    max_output: 64000
+    provider: ibm_se
+
+  - id: claude-sonnet-4-6
+    label: "Claude Sonnet 4.6 [SE]"
+    description: "Claude Sonnet 4.6 via IBM SE. 1M context / 64k output."
+    context: 1000000
+    max_output: 64000
     provider: ibm_se
 
   - id: claude-sonnet-5
     label: "Claude Sonnet 5 [SE]"
-    description: "Claude Sonnet 5 via IBM SE. 1M context / 32k output."
+    description: "Claude Sonnet 5 via IBM SE. 1M context / 128k output."
     context: 1000000
-    max_output: 32000
+    max_output: 128000
     provider: ibm_se
 
-  - id: claude-opus-4-6
-    label: "Claude Opus 4.6 [SE]"
-    description: "Most powerful Claude via IBM SE. 1M context / 128k output."
+  - id: claude-haiku-5-5
+    label: "Claude Haiku 5.5 [SE]"
+    description: "Claude Haiku 5.5 via IBM SE. 1M context / 128k output."
     context: 1000000
-    provider: ibm_se
-
-  - id: claude-opus-4-8
-    label: "Claude Opus 4.8 [SE]"
-    description: "Claude Opus 4.8 via IBM SE. 1M context / 32k output."
-    context: 1000000
-    max_output: 32000
+    max_output: 128000
     fixed_temperature: 1.0
     provider: ibm_se
 
-  - id: claude-opus-5
-    label: "Claude Opus 5 [SE]"
-    description: "Claude Opus 5 via IBM SE. 1M context / 32k output."
+  - id: claude-sonnet-5-5
+    label: "Claude Sonnet 5.5 [SE]"
+    description: "Claude Sonnet 5.5 via IBM SE. 1M context / 128k output."
+    context: 1000000
+    max_output: 128000
+    fixed_temperature: 1.0
+    provider: ibm_se
+
+  - id: claude-opus-5-5
+    label: "Claude Opus 5.5 [SE]"
+    description: "Most powerful Claude via IBM SE. 1M context / 128k output."
     context: 1000000
     max_output: 128000
     fixed_temperature: 1.0
@@ -155,28 +164,47 @@ models:
     label: "GPT-5.1 [SE]"
     description: "GPT-5.1 via IBM SE. 272k context / 128k output."
     context: 272000
+    max_output: 128000
     provider: ibm_se
 
   - id: gpt-5.4
     label: "GPT-5.4 [SE]"
     context: 1050000
+    max_output: 128000
     provider: ibm_se
 
   - id: gpt-5.6-terra
     label: "GPT-5.6 Terra [SE]"
     context: 922000
+    max_output: 128000
     fixed_temperature: 1.0
     provider: ibm_se
 
   - id: gpt-5.6-sol
     label: "GPT-5.6 Sol [SE]"
     context: 922000
+    max_output: 128000
     fixed_temperature: 1.0
     provider: ibm_se
 
   - id: gpt-5.6-luna
     label: "GPT-5.6 Luna [SE]"
     context: 922000
+    max_output: 128000
+    fixed_temperature: 1.0
+    provider: ibm_se
+
+  - id: gpt-6-luna
+    label: "GPT-6 Luna [SE]"
+    context: 922000
+    max_output: 128000
+    fixed_temperature: 1.0
+    provider: ibm_se
+
+  - id: gpt-6.1-sol
+    label: "GPT-6.1 Sol [SE]"
+    context: 922000
+    max_output: 128000
     fixed_temperature: 1.0
     provider: ibm_se
 
@@ -185,41 +213,60 @@ models:
     label: "Gemini 3.5 Flash [SE]"
     description: "Google Gemini 3.5 Flash via IBM SE. 1M context / 65k output."
     context: 1048576
+    max_output: 65536
     provider: ibm_se
 
   - id: gemini-3.6-flash
     label: "Gemini 3.6 Flash [SE]"
     context: 1048576
+    max_output: 65536
     provider: ibm_se
 
   - id: gemini-3.7-flash
     label: "Gemini 3.7 Flash [SE]"
     context: 1048576
+    max_output: 65536
+    provider: ibm_se
+
+  # --- Google Gemma via SE ---
+  - id: gemma-4-26b-a4b-it
+    label: "Gemma 4 26B [SE]"
+    context: 262144
+    max_output: 32768
     provider: ibm_se
 
   # --- Meta via SE ---
   - id: meta-llama/llama-3-3-70b-instruct
     label: "Llama 3.3 70B [SE]"
+    context: 131072
+    max_output: 131072
     provider: ibm_se
 
   - id: meta-llama/llama-4-maverick-17b-128e-instruct-fp8
     label: "Llama 4 Maverick 17B [SE]"
+    context: 131072
+    max_output: 8192
     provider: ibm_se
 
   # --- Mistral via SE ---
-  - id: mistral-medium-2505
+  - id: watsonx/mistralai/mistral-medium-2505
     label: "Mistral Medium 2505 [SE]"
+    context: 128000
+    max_output: 128000
     provider: ibm_se
 
   # --- IBM via SE ---
   - id: ibm/granite-4-h-small
     label: "IBM Granite 4 Small [SE]"
     context: 20480
+    max_output: 20480
     provider: ibm_se
 
-  # --- Google Gemma via SE ---
-  - id: gemma-4-26b-a4b-it
-    label: "Gemma 4 26B [SE]"
+  # --- Nvidia via SE ---
+  - id: nvidia/llama-3.3-nemotron-super
+    label: "Nvidia Nemotron Super 3.3 [SE]"
+    context: 131072
+    max_output: 131072
     provider: ibm_se
 
   # ===========================================================================

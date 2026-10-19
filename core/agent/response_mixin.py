@@ -20,6 +20,7 @@ from core.agent.runtime import (
     ToolManager,
     MAX_TOOL_ITERATIONS,
     MAX_MEMORY_CONTEXT_CHARS,
+    MAX_CONVERSATION_TOKENS,
 )
 from core.agent.stream_filter import _ToolMarkupStreamFilter
 from core.response_cleaner import clean_response as _heal_response
@@ -174,6 +175,23 @@ class ResponseMixin:
             # tiktoken encoding is CPU-bound; run it in a worker thread so the
             # single asyncio event loop stays responsive and concurrent streams
             # are not starved (root cause of intermittent "returns nothing").
+            # Summarise old history before trim would drop it (Claude Code's
+            # autocompact). Budget = whichever is smaller: the model's context
+            # or the trim limit, so this always fires before trimming does.
+            try:
+                from core.agent.autocompact import maybe_autocompact
+                _ctx = getattr(self.config.models.get(effective_model), 'context', None)
+                _budget = min(_ctx or MAX_CONVERSATION_TOKENS, MAX_CONVERSATION_TOKENS)
+                await maybe_autocompact(
+                    conv,
+                    context_window=_budget,
+                    client=_effective_client,
+                    model=effective_model,
+                    threshold_ratio=getattr(self.config, 'autocompact_threshold', 0.80),
+                    count_tokens=self._get_conversation_tokens,
+                )
+            except Exception as _ac_exc:
+                logger.warning("[autocompact] skipped: %s", _ac_exc)
             await asyncio.to_thread(self._trim_conversation, conv)
 
             # Agent loop - allow multiple tool calls
@@ -214,6 +232,29 @@ class ResponseMixin:
                 }
 
                 # NO tools parameter - use prompt-based approach instead
+
+                # ── EFFORT / EXTENDED THINKING (learned from Claude Code --effort) ─
+                # If the model supports_thinking AND an effort level is configured,
+                # activate extended thinking with the corresponding token budget.
+                _effort_level = getattr(self.config, 'effort_level', None)
+                _supports_thinking = getattr(_model_info, 'supports_thinking', False)
+                if _effort_level and _supports_thinking:
+                    try:
+                        from core.agent.effort import build_thinking_param
+                        _thinking = build_thinking_param(
+                            _effort_level, _supports_thinking, _effective_max_tokens,
+                        )
+                        if _thinking:
+                            # AsyncOpenAI rejects unknown kwargs — extra_body passes it through.
+                            params.setdefault("extra_body", {})["thinking"] = _thinking
+                            params["temperature"] = 1  # required for extended thinking
+                            logger.info(
+                                "[effort] Extended thinking enabled: level=%s budget=%d tokens model=%s",
+                                _effort_level, _thinking["budget_tokens"], effective_model,
+                            )
+                    except Exception as _eff_exc:
+                        logger.warning("[effort] Could not enable extended thinking: %s", _eff_exc)
+                # ─────────────────────────────────────────────────────────────────
 
                 # One OTel span per LLM request
                 llm_span_cm = (
@@ -262,11 +303,29 @@ class ResponseMixin:
                     if override_model:
                         _params["model"] = override_model
                     try:
-                        _coro = _effective_client.chat.completions.create(**_params)
-                        if _nonstream_timeout is not None:
-                            _resp = await asyncio.wait_for(_coro, timeout=_nonstream_timeout)
+                        # ── FALLBACK MODEL (learned from Claude Code --fallback-model) ──
+                        # On 529/503 (overloaded), try fallback_models before giving up.
+                        _fb_models = getattr(self.config, 'fallback_models', [])
+                        if _fb_models:
+                            from core.agent.fallback import try_with_fallback
+                            async def _call(model, **kw):
+                                _p = {**_params, "model": model}
+                                _c = _effective_client.chat.completions.create(**_p)
+                                if _nonstream_timeout is not None:
+                                    return await asyncio.wait_for(_c, timeout=_nonstream_timeout)
+                                return await _c
+                            _resp = await try_with_fallback(
+                                _call,
+                                primary_model=_params["model"],
+                                fallback_models=_fb_models,
+                            )
                         else:
-                            _resp = await _coro
+                            _coro = _effective_client.chat.completions.create(**_params)
+                            if _nonstream_timeout is not None:
+                                _resp = await asyncio.wait_for(_coro, timeout=_nonstream_timeout)
+                            else:
+                                _resp = await _coro
+                        # ─────────────────────────────────────────────────────────────
                     except asyncio.TimeoutError:
                         return "", "timeout"
                     except Exception as _exc:

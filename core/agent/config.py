@@ -52,6 +52,32 @@ class Config:
         self.max_tokens = int(os.getenv("AI_MAX_TOKENS", str(DEFAULT_MAX_TOKENS)))
         self.enable_tools = os.getenv("ENABLE_TOOLS", "true").lower() == "true"
 
+        # ── Claude Code --effort → extended thinking budget ───────────────────
+        # Values: low | medium | high | xhigh | max  (or None to disable)
+        # Only activates on models with supports_thinking: true in models.yaml
+        self.effort_level = os.getenv("BEACON_EFFORT_LEVEL", None)
+
+        # ── Claude Code --fallback-model → model fallback on 529 ─────────────
+        # Comma-separated list of models to try when primary returns 529/503.
+        # e.g. BEACON_FALLBACK_MODELS=claude-haiku-4-5,claude-sonnet-4-5
+        _fb_env = os.getenv("BEACON_FALLBACK_MODELS", "")
+        self.fallback_models: list = [m.strip() for m in _fb_env.split(",") if m.strip()]
+
+        # ── Claude Code --autocompact → LLM-based context summarisation ───────
+        # BEACON_COMPACT_THRESHOLD=0.80  (fraction of context window; default 80%)
+        # When context exceeds this, Beacon summarises history instead of just trimming.
+        self.autocompact_threshold = float(os.getenv("BEACON_COMPACT_THRESHOLD", "0.80"))
+
+        # ── Claude Code --permission-mode plan → dry-run mode ─────────────────
+        # BEACON_PLAN_MODE=true  enables plan mode globally.
+        # Can also be toggled per-request via the API.
+        if os.getenv("BEACON_PLAN_MODE", "").lower() in ("1", "true", "yes"):
+            try:
+                from core.agent.plan_mode import set_plan_mode
+                set_plan_mode(True)
+            except ImportError:
+                pass
+
         # Optional map of local project shortcuts injected into the system prompt
         # so the agent reads local files before hitting remote sources. Format:
         #   LOCAL_PROJECT_PATHS="krs-service=/path/one,BEACON=/path/two"

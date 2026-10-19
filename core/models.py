@@ -78,6 +78,8 @@ class ModelInfo:
     # Required by models like claude-opus-4-8 / claude-opus-5 that only accept
     # temperature=1 and reject any other value with HTTP 400.
     fixed_temperature: Optional[float] = None
+    # When True, BEACON_EFFORT_LEVEL enables extended thinking for this model.
+    supports_thinking: bool = False
     tags: tuple = field(default_factory=tuple)
     # True when this entry was discovered from the live API (not in models.yaml)
     dynamic: bool = False
@@ -90,6 +92,7 @@ class ModelInfo:
             "context": self.context,
             "max_output": self.max_output,
             "fixed_temperature": self.fixed_temperature,
+            "supports_thinking": self.supports_thinking,
             "tags": list(self.tags),
             "dynamic": self.dynamic,
         }
@@ -662,6 +665,7 @@ class ModelRegistry:
                     context=entry.get("context"),
                     max_output=entry.get("max_output") or None,
                     fixed_temperature=fixed_temperature,
+                    supports_thinking=bool(entry.get("supports_thinking", False)),
                     tags=tuple(str(t) for t in tags),
                     dynamic=False,
                 )

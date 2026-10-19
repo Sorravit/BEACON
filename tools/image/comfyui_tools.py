@@ -38,7 +38,7 @@ from typing import Any
 # ---------------------------------------------------------------------------
 # Config (overridable via env)
 # ---------------------------------------------------------------------------
-COMFYUI_URL       = os.getenv("COMFYUI_URL",         "http://192.168.1.176:8188")
+COMFYUI_URL       = os.getenv("COMFYUI_URL",         "http://llm-server.local:8188")
 DEFAULT_UNET      = os.getenv("COMFYUI_UNET",        "z_image_turbo_bf16.safetensors")
 DEFAULT_CLIP      = os.getenv("COMFYUI_CLIP",        "qwen_3_4b.safetensors")
 DEFAULT_CLIP_TYPE = os.getenv("COMFYUI_CLIP_TYPE",   "lumina2")   # ✅ lumina2, NOT qwen_image

@@ -407,3 +407,145 @@ async def agent_orchestrate(req: OrchestrateRequest):
 
     state._agent_tasks[task_id]["asyncio_task"] = asyncio.create_task(_run())
     return {"task_id": task_id, "status": "started"}
+
+
+# ── Claude Code-inspired endpoints ───────────────────────────────────────────
+# Learned from Claude Code v2.1.280 CLI features mapped to REST.
+
+@router.post("/agent/plan")
+async def set_plan_mode(request: Request):
+    """
+    Enable or disable plan mode — mirrors Claude Code's --permission-mode plan.
+    In plan mode, non-read-only tools describe their action without executing.
+
+    Body: {"enabled": true|false}
+    """
+    body = await request.json()
+    enabled = body.get("enabled", True)
+    try:
+        from core.agent.plan_mode import set_plan_mode, is_plan_mode
+        set_plan_mode(enabled)
+        return JSONResponse({
+            "plan_mode": is_plan_mode(),
+            "message": "Plan mode enabled — mutating tools will describe actions without executing" if enabled
+                       else "Plan mode disabled — tools execute normally",
+        })
+    except Exception as exc:
+        raise HTTPException(500, str(exc))
+
+
+@router.get("/agent/plan")
+async def get_plan_mode():
+    """Get current plan mode status."""
+    try:
+        from core.agent.plan_mode import is_plan_mode, _READ_ONLY_TOOLS
+        return JSONResponse({
+            "plan_mode": is_plan_mode(),
+            # Everything else (including all MCP tools) is described, not run.
+            "allowed_tools": sorted(_READ_ONLY_TOOLS),
+        })
+    except Exception as exc:
+        raise HTTPException(500, str(exc))
+
+
+@router.post("/agent/compact")
+async def compact_context(request: Request):
+    """
+    Manually compact a conversation — mirrors Claude Code's /compact slash command.
+    Summarises history via LLM and returns the compacted messages.
+
+    Body: {"messages": [...], "model": "optional-override"}
+    """
+    body = await request.json()
+    messages = body.get("messages", [])
+    if not messages:
+        raise HTTPException(400, "messages required")
+
+    agent = state._shared_agent
+    if not agent:
+        raise HTTPException(503, "Agent not initialized")
+
+    model = body.get("model") or getattr(agent.config, "model", "")
+
+    try:
+        from core.agent.autocompact import _summarise, _snapshot
+        snap_id = _snapshot(messages)
+
+        # Use the agent's client
+        summary = await _summarise(
+            messages,
+            system_prompt="Summarise this conversation for context compaction.",
+            client=agent.client,
+            model=model,
+        )
+        if not summary:
+            raise HTTPException(500, "Compaction failed — LLM returned empty summary")
+
+        compacted = [
+            {"role": "user",      "content": summary},
+            {"role": "assistant", "content": "Understood. Continuing with compacted context."},
+        ]
+        return JSONResponse({
+            "compacted_messages": compacted,
+            "snapshot_id": snap_id,
+            "original_count": len(messages),
+            "compacted_count": len(compacted),
+        })
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(500, str(exc))
+
+
+@router.get("/agent/snapshots")
+async def list_snapshots():
+    """List available context snapshots (created by auto-compact)."""
+    try:
+        from core.agent.autocompact import list_snapshot_ids
+        return JSONResponse({"snapshots": list_snapshot_ids()})
+    except Exception as exc:
+        raise HTTPException(500, str(exc))
+
+
+@router.post("/agent/snapshots/restore")
+async def restore_snapshot(request: Request):
+    """Restore a previous context snapshot by ID."""
+    body = await request.json()
+    sid = body.get("snapshot_id")
+    if not sid:
+        raise HTTPException(400, "snapshot_id required")
+    try:
+        from core.agent.autocompact import get_snapshot
+        msgs = get_snapshot(sid)
+        if msgs is None:
+            raise HTTPException(404, f"Snapshot '{sid}' not found")
+        return JSONResponse({"messages": msgs, "count": len(msgs)})
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(500, str(exc))
+
+
+@router.get("/agent/config")
+async def get_agent_config():
+    """
+    Show current agent configuration — effort level, fallback models, plan mode.
+    Mirrors `claude config list`.
+    """
+    agent = state._shared_agent
+    cfg = getattr(agent, "config", None) if agent else None
+    try:
+        from core.agent.plan_mode import is_plan_mode
+        _plan = is_plan_mode()
+    except Exception:
+        _plan = False
+
+    return JSONResponse({
+        "model":                getattr(cfg, "model", "?"),
+        "effort_level":         getattr(cfg, "effort_level", None),
+        "fallback_models":      getattr(cfg, "fallback_models", []),
+        "autocompact_threshold": getattr(cfg, "autocompact_threshold", 0.80),
+        "plan_mode":            _plan,
+        "max_tokens":           getattr(cfg, "max_tokens", None),
+        "context_window":       int(__import__('os').getenv("BEACON_MAX_CONTEXT_TOKENS", "200000")),
+    })

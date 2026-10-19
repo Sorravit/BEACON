@@ -10,7 +10,7 @@ import json
 import logging
 import time
 import uuid
-from typing import Any, Callable, Dict, List
+from typing import Any, Callable, Dict, List, Optional
 
 from tools.base.command_tools import CommandToolsMixin
 from tools.base.system_tools import SystemToolsMixin
@@ -92,6 +92,8 @@ class ToolManager(
         self.session_id: str = str(uuid.uuid4())
         # Temporary/incognito turn: when True, memory-writing tools are refused.
         self.ephemeral: bool = False
+        # Plan mode override for this session; None follows the process-wide flag.
+        self.plan_mode: Optional[bool] = None
 
     async def initialize(self):
         try:
@@ -200,6 +202,11 @@ class ToolManager(
                         "you want to remember this."
                     ),
                 })
+
+            from core.agent.plan_mode import PlanMode
+            plan = PlanMode.intercept(name, args, enabled=self.plan_mode)
+            if plan is not None:
+                return plan.description
 
             if name not in self.tool_handlers:
                 if self.mcp_manager:
