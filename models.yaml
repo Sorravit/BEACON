@@ -109,7 +109,7 @@ models:
   # Verified against /v1/models on 2025-07-10
   # REMOVED: claude-opus-4-6, claude-opus-4-8, claude-opus-5 (not available)
   # FIXED:   mistral-medium-2505 → watsonx/mistralai/mistral-medium-2505
-  # ADDED:   claude-haiku-5-5, claude-sonnet-5-5, claude-opus-5-5, gpt-6-luna, gpt-6.1-sol,
+  # ADDED:   claude-haiku-5-5, claude-sonnet-5-5, gpt-6-luna, gpt-6.1-sol,
   #          nvidia/llama-3.3-nemotron-super
   # ===========================================================================
 
@@ -146,14 +146,6 @@ models:
   - id: claude-sonnet-5-5
     label: "Claude Sonnet 5.5 [SE]"
     description: "Claude Sonnet 5.5 via IBM SE. 1M context / 128k output."
-    context: 1000000
-    max_output: 128000
-    fixed_temperature: 1.0
-    provider: ibm_se
-
-  - id: claude-opus-5-5
-    label: "Claude Opus 5.5 [SE]"
-    description: "Most powerful Claude via IBM SE. 1M context / 128k output."
     context: 1000000
     max_output: 128000
     fixed_temperature: 1.0

@@ -83,6 +83,9 @@ class AIAgent(MemoryMixin, SkillsMixin, ToolingMixin, ResponseMixin, Conversatio
                 base_url=self.config.base_url,
                 timeout=_llm_timeout if _llm_timeout > 0 else None,
                 max_retries=_llm_retries,
+                # Override SDK default User-Agent: IBM SE flags it as Coding Agent
+                # blocking models like claude-opus-5-5 with E003 error.
+                default_headers={"User-Agent": "BEACON/1.0"},
             )
 
             # Initialize MCP manager

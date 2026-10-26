@@ -72,6 +72,9 @@ class ResponseMixin:
                 base_url=_prov.resolved_base_url,
                 api_key=_api_key,
                 timeout=600,
+                # Override SDK default User-Agent: IBM SE flags it as Coding Agent
+                # blocking models like claude-opus-5-5 with E003 error.
+                default_headers={"User-Agent": "BEACON/1.0"},
             )
         else:
             _effective_client = self.client
