@@ -2,6 +2,9 @@
 
 ## Installation
 
+Requires [uv](https://docs.astral.sh/uv/) and Python 3.15 (pinned in `.python-version`;
+uv installs it automatically if it's missing).
+
 ```bash
 cd /Users/sorravit/sandbox/beacon
 uv sync

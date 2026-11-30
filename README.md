@@ -23,6 +23,9 @@ BEACON started as a single intelligent agent and is built to grow. Whether runni
 
 ## 🚀 Quick Start
 
+**Requirements:** [uv](https://docs.astral.sh/uv/) (`brew install uv`) and Python **3.15**
+(pinned in `.python-version`; uv downloads it automatically if missing).
+
 ```bash
 # 1. Setup
 git clone <repository>
