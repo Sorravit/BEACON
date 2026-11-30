@@ -8,6 +8,7 @@ from web import state
 from web.schemas import RenameRequest, ReorderRequest
 from web.helpers import (
     _create_session,
+    _is_blank,
     _save_session_async,
     _session_file,
     _schedule_save,
@@ -20,6 +21,8 @@ router = APIRouter()
 async def list_sessions():
     result = []
     for sid, s in state._sessions.items():
+        if _is_blank(s):
+            continue   # never-used chats are invisible (and never on disk)
         bg = state._bg.get(sid, {})
         task = bg.get("task")
         running = task is not None and not task.done()
@@ -42,16 +45,7 @@ async def list_sessions():
 
 @router.post("/sessions")
 async def create_session():
-    # Idempotent: if an untouched blank chat already exists, hand that back
-    # instead of creating another. Concurrent callers (two tabs, a reload racing
-    # the previous page's cleanup, stale cached JS) all land on the same chat.
-    # No await between this check and _create_session(), so it can't race.
-    for sid, s in state._sessions.items():
-        if (not s.get("messages") and not s.get("pinned")
-                and not s.get("manually_named") and s.get("title") == "New Chat"):
-            task = state._bg.get(sid, {}).get("task")
-            if task is None or task.done():
-                return {"id": sid, "title": "New Chat"}
+    # Created in memory only; persisted/listed once the first message lands.
     sid = _create_session()
     return {"id": sid, "title": "New Chat"}
 

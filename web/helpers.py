@@ -25,9 +25,33 @@ def _session_file(session_id: str) -> Path:
     return state.SESSIONS_DIR / f"{session_id}.json"
 
 
+def _is_blank(s: dict) -> bool:
+    """A never-used chat: no messages, default title, not pinned or renamed.
+
+    Blank sessions are never written to disk or listed, so an unused "New Chat"
+    cannot accumulate no matter how many times a page is opened or reloaded.
+    """
+    return (
+        not s.get("messages")
+        and s.get("title", "New Chat") == "New Chat"
+        and not s.get("pinned")
+        and not s.get("manually_named")
+    )
+
+
+def _drop_blank_file(session_id: str):
+    try:
+        _session_file(session_id).unlink(missing_ok=True)
+    except Exception as e:
+        logger.warning(f"Could not remove blank session file {session_id}: {e}")
+
+
 def _save_session(session_id: str):
     s = state._sessions.get(session_id)
     if not s:
+        return
+    if _is_blank(s):
+        _drop_blank_file(session_id)
         return
     data = {
         "id":             session_id,
@@ -49,6 +73,9 @@ async def _save_session_async(session_id: str):
     """Write the session file atomically via a tmp file (non-blocking)."""
     s = state._sessions.get(session_id)
     if not s:
+        return
+    if _is_blank(s):
+        _drop_blank_file(session_id)
         return
     data = {
         "id":             session_id,
@@ -114,16 +141,13 @@ def _load_all_sessions():
 
 
 def _purge_empty_sessions() -> int:
-    """Delete never-used sessions (no messages, not pinned, not manually named).
+    """Delete never-used sessions left on disk by older versions.
 
     The browser's pagehide beacon is best-effort, so crashes/restarts/killed
     tabs leave empty "New Chat" sessions behind. Call once at startup, before
     any client can be attached to a session.
     """
-    stale = [
-        sid for sid, s in state._sessions.items()
-        if not s.get("messages") and not s.get("pinned") and not s.get("manually_named")
-    ]
+    stale = [sid for sid, s in state._sessions.items() if _is_blank(s)]
     for sid in stale:
         state._sessions.pop(sid, None)
         try:
@@ -135,7 +159,24 @@ def _purge_empty_sessions() -> int:
     return len(stale)
 
 
+def _reap_stale_blank_sessions(max_age_s: float = 3600) -> None:
+    """Free in-memory blank sessions nobody ever used (they have no file)."""
+    now = datetime.now()
+    for sid in [k for k, v in state._sessions.items() if _is_blank(v)]:
+        task = state._bg.get(sid, {}).get("task")
+        if task is not None and not task.done():
+            continue
+        try:
+            age = (now - datetime.fromisoformat(state._sessions[sid]["created_at"])).total_seconds()
+        except Exception:
+            age = max_age_s + 1
+        if age > max_age_s:
+            state._sessions.pop(sid, None)
+            state._bg.pop(sid, None)
+
+
 def _create_session() -> str:
+    _reap_stale_blank_sessions()
     sid = str(uuid.uuid4())
     now = datetime.now().isoformat()
     state._sessions[sid] = {
@@ -147,7 +188,7 @@ def _create_session() -> str:
         "pinned":         False,
         "pin_order":      0,
     }
-    _save_session(sid)   # sync: ensure it exists immediately
+    # Deliberately NOT saved: a chat only reaches disk once it has a message.
     return sid
 
 

@@ -707,33 +707,65 @@ function renderSessionsList(sessions) {
   unpinned.forEach(s => sessionsList.appendChild(createSessionItem(s)));
 }
 
-async function newChat() {
-  try {
-    // Already on a blank chat? Don't pile up another empty "New Chat".
-    if (currentSessionId && _currentSessionEmpty) {
-      closeSidebarOnMobile();
-      return;
-    }
-    // Reuse an existing untouched chat (e.g. left over from a refresh) instead
-    // of creating yet another one.
-    const listRes  = await fetch('/sessions');
-    const listData = await listRes.json();
-    const blank = (listData.sessions || []).find(s =>
-      s.message_count === 0 && !s.pinned && !s.running && s.id !== currentSessionId);
-    if (blank) {
-      await loadSessions();
-      await switchSession(blank.id);
-      closeSidebarOnMobile();
-      return;
-    }
-    const res  = await fetch('/sessions', {method:'POST'});
-    const data = await res.json();
-    await loadSessions();
-    _currentSessionEmpty = true; // new chat starts empty
-    await switchSession(data.id);
-    closeSidebarOnMobile();
-  } catch(e) { showToast('Failed to create chat'); }
+// Empty-state placeholder shown for a draft / empty chat.
+function renderEmptyState() {
+  const es = document.createElement('div');
+  es.className = 'empty-state'; es.id = 'empty-state-active';
+  es.innerHTML = `<div class="empty-icon">🤖</div><div class="empty-title">Big's Personal AI Assistant</div>
+    <div class="empty-subtitle">Ask me anything.</div>
+    <div class="suggestions">
+      <span class="suggestion-chip" onclick="useSuggestion('What time is it?')">🕐 What time is it?</span>
+      <span class="suggestion-chip" onclick="useSuggestion('What do you know about me?')">🧠 What do you know about me?</span>
+      <span class="suggestion-chip" onclick="useSuggestion('List files in current directory')">📁 List files</span>
+      <span class="suggestion-chip" onclick="useSuggestion('Search for latest AI news')">🔍 Latest AI news</span>
+    </div>`;
+  messagesEl.appendChild(es);
 }
+
+// A "new chat" is a DRAFT that exists only in this browser tab: no server
+// session, no file on disk. The server session is created lazily by
+// ensureSession() when the first message is actually sent, so opening, reloading
+// or abandoning a new chat can never leave an empty "New Chat" behind.
+async function newChat() {
+  // Leaving an empty server-side session (e.g. an older tab) — drop it.
+  if (currentSessionId && _currentSessionEmpty) {
+    fetch('/sessions/' + currentSessionId + '/delete-if-empty', {method: 'POST'}).catch(() => {});
+  }
+  currentSessionId = null;
+  window.__bs_sid = null;   // don't let task/brainstorm fall back to the previous chat
+  _currentSessionEmpty = true;
+  document.querySelectorAll('.session-item').forEach(el => el.classList.remove('active'));
+  chatTitleEl.textContent = 'New Chat';
+  chatTitleEl.title = '';
+  window.history.replaceState({}, '', '/');
+  messagesEl.innerHTML = '';
+  renderEmptyState();
+  sendBtn.disabled = false;
+  setStatus('ready', 'Ready');
+  hideStopBtn(); setActivity('');
+  textarea.focus();
+  closeSidebarOnMobile();
+}
+
+// Create the server-side session for the current draft (idempotent). Every code
+// path that needs a session id must `await ensureSession()` first.
+let _ensureSessionPromise = null;
+async function ensureSession() {
+  if (currentSessionId) return currentSessionId;
+  if (!_ensureSessionPromise) {
+    _ensureSessionPromise = (async () => {
+      const r = await fetch('/sessions', {method: 'POST'});
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      const d = await r.json();
+      currentSessionId = d.id;
+      chatTitleEl.title = 'Click to rename this chat';
+      window.history.replaceState({}, '', '/?session=' + encodeURIComponent(d.id));
+      return d.id;
+    })().finally(() => { _ensureSessionPromise = null; });
+  }
+  return _ensureSessionPromise;
+}
+window._beaconEnsureSession = ensureSession;
 
 async function switchSession(id) {
   // Auto-delete the current session if it's empty (no messages sent)
@@ -780,19 +812,7 @@ async function switchSession(id) {
     _currentSessionEmpty = (!data.messages || data.messages.length === 0);
     // Phase 7 / #10: windowed rendering — only show last RENDER_WINDOW messages initially
     const hasMessages = renderSessionMessages(data.messages || []);
-    if (!hasMessages) {
-      const es = document.createElement('div');
-      es.className = 'empty-state'; es.id = 'empty-state-active';
-      es.innerHTML = `<div class="empty-icon">🤖</div><div class="empty-title">Big's Personal AI Assistant</div>
-        <div class="empty-subtitle">Ask me anything.</div>
-        <div class="suggestions">
-          <span class="suggestion-chip" onclick="useSuggestion('What time is it?')">🕐 What time is it?</span>
-          <span class="suggestion-chip" onclick="useSuggestion('What do you know about me?')">🧠 What do you know about me?</span>
-          <span class="suggestion-chip" onclick="useSuggestion('List files in current directory')">📁 List files</span>
-          <span class="suggestion-chip" onclick="useSuggestion('Search for latest AI news')">🔍 Latest AI news</span>
-        </div>`;
-      messagesEl.appendChild(es);
-    }
+    if (!hasMessages) renderEmptyState();
     if (data.running && !isStreamingSession(id)) reconnectToSession(id);
 
     // Restore active agent task progress card and reconnect stream if still running.
@@ -1082,14 +1102,11 @@ async function sendMessage(){
 
   if((!text && _attachedFiles.length===0)||isStreamingSession(currentSessionId))return;
 
-  // Auto-create a session if none is active
+  // A draft chat has no server session yet — create it now (first message).
   if(!currentSessionId){
     try{
-      const r=await fetch('/sessions',{method:'POST'});
-      const d=await r.json();
-      currentSessionId=d.id;
+      await ensureSession();
       chatTitleEl.textContent='New Chat';
-      await loadSessions();
     }catch(e){showToast('Could not create session');return;}
   }
   document.getElementById('empty-state-active')?.remove();
@@ -1149,6 +1166,7 @@ async function sendMessage(){
   try{
     const resp=await fetch('/chat/stream',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({message:fullText||text,session_id:currentSessionId,model:currentModel,temporary:temporaryChat})});
     if(!resp.ok)throw new Error('HTTP '+resp.status);
+    loadSessions(); // first message makes the chat visible in the sidebar
     const reader=resp.body.getReader();_currentReader=reader;const dec=new TextDecoder();let buf='';
     while(true){
       const{done,value}=await reader.read();if(done)break;
@@ -1934,6 +1952,7 @@ document.addEventListener('click', e => {
   async function submitAsTask(description) {
     if (!description) return;
 
+    try { await ensureSession(); } catch (e) { showToast('Could not create session'); return; }
     const sessionId = window.__bs_sid = getSessionId();
     appendTaskMessage('user', description, new Date().toISOString());
     const progressEl = appendTaskProgress(description, new Date().toISOString());
@@ -1995,6 +2014,7 @@ document.addEventListener('click', e => {
   async function submitAsOrchestration(description) {
     if (!description) return;
 
+    try { await ensureSession(); } catch (e) { showToast('Could not create session'); return; }
     const sessionId = window.__bs_sid = getSessionId();
     appendTaskMessage('user', '\ud83e\udde0 ' + description, new Date().toISOString());
     const progressEl = appendTaskProgress(description, new Date().toISOString());

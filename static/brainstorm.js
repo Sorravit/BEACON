@@ -213,7 +213,14 @@
   function sendBrainstorm(question) {
     if (!question || isRunning) return;
     var sid = getSessionId();
-    if (!sid) { liveStatus('No active session', 'error'); return; }
+    if (!sid) {
+      // Draft chat: create the server session on first use, then retry.
+      if (typeof window._beaconEnsureSession === 'function') {
+        window._beaconEnsureSession().then(function(){ sendBrainstorm(question); })
+          .catch(function(){ liveStatus('Could not create session', 'error'); });
+      } else { liveStatus('No active session', 'error'); }
+      return;
+    }
     cards = {}; allAnswers = {}; allLabels = {}; cardTokenBufs = {}; lastQuestion = question;
     lastWinner = ''; committedBubble = null; committedMid = '';
     appendUserBubble(question);
