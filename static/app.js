@@ -1613,12 +1613,9 @@ chatTitleEl.addEventListener('click', () => {
   input.addEventListener('blur', commitRename);
 });
 
-window.addEventListener('pagehide', () => {
-    // Clean up empty chat sessions when user closes/refreshes the tab
-    if (currentSessionId && _currentSessionEmpty) {
-        navigator.sendBeacon('/sessions/' + currentSessionId + '/delete-if-empty');
-    }
-});
+// NOTE: no pagehide cleanup of empty chats. POST /sessions is idempotent (it
+// reuses the existing blank chat) and empty sessions are purged at server
+// startup, so a closing tab must not delete a blank chat another tab may share.
 
 window.addEventListener('load',async()=>{
   try{
