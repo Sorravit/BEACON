@@ -18,7 +18,7 @@ def extract_style_dna(pptx_path: str) -> dict:
         from pptx import Presentation
         from pptx.enum.dml import MSO_THEME_COLOR
     except ImportError:
-        raise ImportError("python-pptx not installed. Run: pip install python-pptx")
+        raise ImportError("python-pptx not installed. Run: uv add python-pptx")
 
     prs = Presentation(pptx_path)
 

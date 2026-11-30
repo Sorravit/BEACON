@@ -176,7 +176,7 @@ class TestLlmCallScored:
     PROMPT = "Rate this answer 0-100."
 
     def _run(self, coro):
-        return asyncio.get_event_loop().run_until_complete(coro)
+        return asyncio.run(coro)
 
     @patch("core.brainstorm._llm_call", new_callable=AsyncMock)
     def test_clean_json_no_retry(self, mock_llm):

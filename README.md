@@ -27,28 +27,25 @@ BEACON started as a single intelligent agent and is built to grow. Whether runni
 # 1. Setup
 git clone <repository>
 cd beacon
-python3 -m venv venv
-source venv/bin/activate.fish   # fish shell
-
-pip install -r requirements.txt
-playwright install chromium
+uv sync                          # creates .venv and installs locked deps
+uv run playwright install chromium
 
 # 2. Configure
-cp config.example.env .env
+cp .env.example .env
 # Edit .env with your API key and endpoint
 
 # 3. Start Weaviate (vector memory)
 docker compose up -d
 
 # 4. Run (CLI mode)
-python main.py
+uv run main.py
 
 # 4b. Run (Web UI mode)
-python web_app.py
+uv run web_app.py
 # Then open http://localhost:8000
 
 # 5. Run tests
-python -m pytest -q
+uv run pytest -q
 ```
 
 ---

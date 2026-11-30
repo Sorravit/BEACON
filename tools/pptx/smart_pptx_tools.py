@@ -47,7 +47,7 @@ class SmartPptxToolsMixin:
             from tools.pptx.style_extractor import extract_style_dna
             from tools.pptx.pptx_builder import build_beautiful_pptx
         except ImportError as exc:
-            return "Missing dependency: {}  Run: pip install python-pptx".format(exc)
+            return "Missing dependency: {}  Run: uv add python-pptx".format(exc)
 
         # Resolve output path
         if not output_path:
@@ -181,7 +181,7 @@ class SmartPptxToolsMixin:
         try:
             from tools.pptx.style_extractor import extract_style_dna
         except ImportError:
-            return "python-pptx not installed. Run: pip install python-pptx"
+            return "python-pptx not installed. Run: uv add python-pptx"
 
         p = Path(str(pptx_path))
         if not p.exists():

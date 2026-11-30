@@ -33,8 +33,7 @@ MAX_CONVERSATION_TOKENS = 180000  # Increase from 150000
 ### ModuleNotFoundError
 **Fix:** 
 ```bash
-source venv/bin/activate
-pip install -r requirements.txt
+uv sync
 ```
 
 ### MCP server not starting
@@ -55,7 +54,7 @@ tail -f logs/ai_assistant.log
 
 **Test configuration:**
 ```bash
-python main.py
+uv run main.py
 # Try a simple command like "what time is it?"
 ```
 

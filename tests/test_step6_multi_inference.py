@@ -69,6 +69,7 @@ def _make_agent(responses: Dict[str, str]):
     config = MagicMock()
     config.temperature = 0.7
     config.max_tokens = 512
+    config.models.get_provider.return_value = None  # no providers block
 
     agent = MagicMock()
     agent.client = client
@@ -461,6 +462,7 @@ class TestRunMultiModelInference:
         config = MagicMock()
         config.temperature = 0.7
         config.max_tokens = 512
+        config.models.get_provider.return_value = None  # no providers block
         agent = MagicMock()
         agent.client = client
         agent.config = config
@@ -521,6 +523,7 @@ class TestRunMultiModelInference:
         config = MagicMock()
         config.temperature = 0.7
         config.max_tokens = 512
+        config.models.get_provider.return_value = None  # no providers block
         agent = MagicMock()
         agent.client = client
         agent.config = config

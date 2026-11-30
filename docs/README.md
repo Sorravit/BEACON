@@ -13,10 +13,10 @@
 
 ```bash
 # Install
-source venv/bin/activate
+uv sync
 
 # Single agent modes
-python main.py                           # Chat mode
+uv run main.py                        # Chat mode
 python scripts/run_interactive_task.py "task"   # Task mode (with human intervention)
 python scripts/run_agent.py "your task" # Agent mode
 

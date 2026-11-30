@@ -4,10 +4,8 @@
 
 ```bash
 cd /Users/sorravit/sandbox/beacon
-python3 -m venv venv
-source venv/bin/activate
-pip install -r requirements.txt
-cp config.example.env .env
+uv sync
+cp .env.example .env
 # Edit .env with your API key
 ```
 
@@ -15,7 +13,7 @@ cp config.example.env .env
 
 ### Chat Mode
 ```bash
-python main.py
+uv run main.py
 ```
 Interactive conversation with the AI.
 

@@ -138,7 +138,7 @@ class VectorMemory:
         except ImportError as exc:
             logger.error(
                 f"Missing dependency: {exc}.  "
-                "Run: pip install weaviate-client sentence-transformers"
+                "Run: uv sync"
             )
             self._ready = False
             return False
