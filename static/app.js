@@ -709,6 +709,23 @@ function renderSessionsList(sessions) {
 
 async function newChat() {
   try {
+    // Already on a blank chat? Don't pile up another empty "New Chat".
+    if (currentSessionId && _currentSessionEmpty) {
+      closeSidebarOnMobile();
+      return;
+    }
+    // Reuse an existing untouched chat (e.g. left over from a refresh) instead
+    // of creating yet another one.
+    const listRes  = await fetch('/sessions');
+    const listData = await listRes.json();
+    const blank = (listData.sessions || []).find(s =>
+      s.message_count === 0 && !s.pinned && !s.running && s.id !== currentSessionId);
+    if (blank) {
+      await loadSessions();
+      await switchSession(blank.id);
+      closeSidebarOnMobile();
+      return;
+    }
     const res  = await fetch('/sessions', {method:'POST'});
     const data = await res.json();
     await loadSessions();

@@ -88,6 +88,7 @@ from web import state
 from web.auth import AuthMiddleware
 from web.helpers import (
     _load_all_sessions,
+    _purge_empty_sessions,
     _rotate_bg_logs,
     _rotate_log_if_needed,
     _save_session,
@@ -122,6 +123,9 @@ async def lifespan(app: FastAPI):
         sys.exit(1)
     logger.info("AI Agent ready")
     _load_all_sessions()
+    purged = _purge_empty_sessions()
+    if purged:
+        logger.info(f"Purged {purged} empty session(s) left over from previous runs")
     logger.info(f"Loaded {len(state._sessions)} session(s) from disk")
 
     os.makedirs("logs", exist_ok=True)

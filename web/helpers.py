@@ -113,6 +113,28 @@ def _load_all_sessions():
             logger.warning(f"Could not load session file {f}: {e}")
 
 
+def _purge_empty_sessions() -> int:
+    """Delete never-used sessions (no messages, not pinned, not manually named).
+
+    The browser's pagehide beacon is best-effort, so crashes/restarts/killed
+    tabs leave empty "New Chat" sessions behind. Call once at startup, before
+    any client can be attached to a session.
+    """
+    stale = [
+        sid for sid, s in state._sessions.items()
+        if not s.get("messages") and not s.get("pinned") and not s.get("manually_named")
+    ]
+    for sid in stale:
+        state._sessions.pop(sid, None)
+        try:
+            fp = _session_file(sid)
+            if fp.exists():
+                fp.unlink()
+        except Exception as e:
+            logger.warning(f"Could not delete empty session {sid}: {e}")
+    return len(stale)
+
+
 def _create_session() -> str:
     sid = str(uuid.uuid4())
     now = datetime.now().isoformat()
