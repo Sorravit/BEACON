@@ -20,6 +20,17 @@ class SystemToolsMixin:
             return f"Error: {exc}"
 
     async def _web_search(self, query: str):
+        """Tavily first (real search API); legacy DuckDuckGo/browser as fallback."""
+        from tools.web import tavily_search
+
+        text, why = await tavily_search.search(query)
+        if text:
+            return text
+        logger.warning("Tavily search unavailable (%s); falling back for %r", why, query)
+        legacy = await self._web_search_legacy(query)
+        return f"[Tavily unavailable: {why}; used fallback search]\n{legacy}"
+
+    async def _web_search_legacy(self, query: str):
         """Search with API first, then browser fallbacks."""
         _NEWS_KW = [
             "latest",

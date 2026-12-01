@@ -2,6 +2,12 @@
 
 
 class HttpToolsMixin:
+    async def _fetch_page(self, url: str):
+        """Read a web page as clean text (use after web_search)."""
+        from tools.web import tavily_search
+
+        return await tavily_search.extract(url)
+
     async def _http_get(self, url: str):
         try:
             import httpx

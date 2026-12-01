@@ -231,7 +231,7 @@ Weaviate runs in Docker. Start it with `docker compose up -d`.
 |---|---|
 | System | `get_current_time`, `execute_command` |
 | Files | `read_file`, `write_file`, `list_files` |
-| Web | `web_search`, `browser_navigate`, `browser_click`, `browser_type`, `browser_screenshot`, `browser_get_text`, `browser_close` |
+| Web | `web_search`, `fetch_page`, `browser_navigate`, `browser_click`, `browser_type`, `browser_screenshot`, `browser_get_text`, `browser_close` |
 | HTTP | `http_get`, `http_post` |
 | Background Tasks | `delegate_background_task`, `stop_background_task`, `background_task_status` |
 | MCP Management | `mcp_list_servers`, `mcp_restart_server`, `mcp_restart_all` |
@@ -241,18 +241,21 @@ Weaviate runs in Docker. Start it with `docker compose up -d`.
 
 ### Search
 
-`web_search` uses the **DuckDuckGo Instant API with Google browser fallback**:
+`web_search` uses **Tavily** (a search API built for LLM agents; free tier, no credit card) and falls back to DuckDuckGo/Google scraping when it is unavailable:
 
 ```
 web_search(query)
     |
-    +-- DuckDuckGo Instant Answer API (no API key, no rate limits)
+    +-- Tavily Search API (needs TAVILY_API_KEY)  → ranked results + snippets + summary
             |
-            +-- Results found  → return DuckDuckGo results
-            +-- No results     → fall through
+            +-- key missing / rate-limited / no results → say why, then fall back:
                     |
-                    +-- Open Google in browser, return page text
+                    +-- DuckDuckGo Instant Answer API → headless DuckDuckGo → headless Google
+
+fetch_page(url)  →  Tavily Extract: readable text of a page (use on web_search results)
 ```
+
+Get a key at [tavily.com](https://tavily.com) and set `TAVILY_API_KEY` in `.env`. The fallback result is prefixed with `[Tavily unavailable: <reason>]` so a failure is never silent.
 
 ---
 

@@ -55,6 +55,7 @@ _READ_ONLY_TOOLS = frozenset({
     "read_file",
     "list_files",
     "web_search",
+    "fetch_page",
     "http_get",
     # Browsing is reading; clicking and typing are not.
     "browser_navigate",
