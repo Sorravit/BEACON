@@ -5,9 +5,10 @@ per-session **root span** that every agent turn hangs off.
 
 Export target (do NOT change)
 -----------------------------
-Traces and logs are shipped over **OTLP/gRPC** to the KRS otel-collector at
-``localhost:4317``. Keeping ``service.name="beacon"`` lets Grafana/Loki label
-BEACON logs distinctly from krs-service logs (``{service_name="beacon"}``).
+Traces and logs are shipped over **OTLP/gRPC** to the otel-collector at
+``localhost:4317`` (never directly to Tempo/Loki/Prometheus). Keeping
+``service.name="beacon"`` lets Grafana/Loki label BEACON's logs
+(``{service_name="beacon"}``).
 
 Trace shape produced by the agent
 ---------------------------------
@@ -51,7 +52,7 @@ from opentelemetry.instrumentation.logging.handler import LoggingHandler
 
 logger = logging.getLogger(__name__)
 
-# Default OTLP/gRPC endpoint of the KRS otel-collector. Overridable via the
+# Default OTLP/gRPC endpoint of the otel-collector. Overridable via the
 # OTEL_EXPORTER_OTLP_ENDPOINT environment variable.
 DEFAULT_OTLP_ENDPOINT = "http://localhost:4317"
 

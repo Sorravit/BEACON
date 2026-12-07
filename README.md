@@ -392,18 +392,18 @@ tests/               — Regression tests for core utilities
 
 ## Telemetry
 
-BEACON ships built-in OpenTelemetry tracing. Every tool call is auto-wrapped in an OTel span with tool.duration_ms.
+BEACON ships built-in OpenTelemetry tracing and logging. Every tool call is auto-wrapped in an OTel span with tool.duration_ms. All telemetry goes through the **otel-collector** (OTLP/gRPC on `localhost:4317`), which forwards traces to Tempo, logs to Loki and exposes metrics for Prometheus; BEACON never talks to those backends directly.
 
 **Quick start:**
 
-    docker compose -f docker-compose.yml -f docker-compose.telemetry.yml up -d
-    echo OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4317 >> .env
-    python web_app.py
-    open http://localhost:16686
+    docker compose up -d otel-collector tempo loki prometheus grafana
+    cp .env.example .env     # OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4317
+    uv run web_app.py
+    open http://localhost:3000   # Grafana (Tempo / Loki / Prometheus)
 
-**Key env vars:** OTEL_EXPORTER_OTLP_ENDPOINT (default: http://localhost:4317), BEACON_OTEL_CONSOLE (default: false), SESSION_REPORT_DIR (default: /tmp/beacon_sessions).
+**Key env vars:** OTEL_EXPORTER_OTLP_ENDPOINT (default: http://localhost:4317), OTEL_ENABLED (default: true), BEACON_OTEL_CONSOLE (default: false), SESSION_REPORT_DIR (default: /tmp/beacon_sessions).
 
-**Disable:** leave OTEL_EXPORTER_OTLP_ENDPOINT unset and BEACON_OTEL_CONSOLE=false. Zero overhead.
+**Disable:** set `OTEL_ENABLED=false`. Zero overhead.
 
 Per-session JSON reports: output/sample_trace.json (reference). Full guide: output/telemetry_additions.md
 

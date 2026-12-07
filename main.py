@@ -77,7 +77,7 @@ async def main():
                 else:
                     setup_telemetry(service_name="beacon")
                     install_print_bridge()
-                    logger.info("🔭 Telemetry initialised (OTLP → localhost:14318)")
+                    logger.info("🔭 Telemetry initialised (OTLP → %s)", _grpc_os.getenv("OTEL_EXPORTER_OTLP_ENDPOINT", "http://localhost:4317"))
             except Exception as _tel_err:
                 logger.warning("Telemetry init failed (non-fatal): %s", _tel_err)
 
