@@ -15,6 +15,13 @@ class ChatRequest(BaseModel):
     temporary: bool = False
 
 
+class BtwRequest(BaseModel):
+    """/btw side question: answered in parallel, never saved to history."""
+    question: str
+    session_id: str
+    model: Optional[str] = None
+
+
 class RenameRequest(BaseModel):
     title: str
 

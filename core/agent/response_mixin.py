@@ -29,7 +29,7 @@ from core.response_cleaner import clean_response as _heal_response
 class ResponseMixin:
     """Mixin methods for AIAgent (see module docstring)."""
 
-    async def get_response(self, user_input: str, conversation: Optional[List[Dict]] = None, tools: Optional["ToolManager"] = None, token_callback=None, model: Optional[str] = None, ephemeral: bool = False) -> Optional[str]:
+    async def get_response(self, user_input: str, conversation: Optional[List[Dict]] = None, tools: Optional["ToolManager"] = None, token_callback=None, model: Optional[str] = None, ephemeral: bool = False, inject_callback=None) -> Optional[str]:
         """
         Get AI response with prompt-based tool execution loop (Cline/Roo style).
         
@@ -45,6 +45,11 @@ class ResponseMixin:
                    disabled (no personal-fact extraction, no research-memory writes,
                    no auto-memory worker submissions). The turn still answers normally
                    and may read existing memory, but writes nothing back.
+            inject_callback: Optional zero-arg callable returning a list of NEW user
+                   messages typed while this turn was running (Claude-Code style
+                   mid-turn steering). It is polled after each tool round and just
+                   before the turn would finish; any returned messages are folded
+                   into the conversation so the agent adapts without restarting.
             
         Returns:
             Optional[str]: AI response or None if error occurred
@@ -196,6 +201,18 @@ class ResponseMixin:
             except Exception as _ac_exc:
                 logger.warning("[autocompact] skipped: %s", _ac_exc)
             await asyncio.to_thread(self._trim_conversation, conv)
+
+            # Mid-turn steering: poll for messages the user typed while we work.
+            def _drain_injected() -> List[str]:
+                if inject_callback is None:
+                    return []
+                try:
+                    return [m for m in (inject_callback() or []) if m and m.strip()]
+                except Exception as _inj_exc:
+                    logger.warning("[steer] inject_callback failed: %s", _inj_exc)
+                    return []
+
+            _prior_final: List[str] = []  # answers already streamed before a steer restarted the loop
 
             # Agent loop - allow multiple tool calls
             # For long-running tasks (courses, etc.), use a very high limit
@@ -562,9 +579,18 @@ class ResponseMixin:
                         else:
                             notified_results.append(tr)
                     results_text = "\n\n".join(notified_results)
+                    _steer_msgs = _drain_injected()
+                    _steer_block = ""
+                    if _steer_msgs:
+                        _steer_block = (
+                            "\n\nThe user sent new message(s) WHILE you were working. "
+                            "Take them into account now (adjust course, answer them, or "
+                            "continue the task as appropriate):\n"
+                            + "\n".join(f"- {m}" for m in _steer_msgs)
+                        )
                     conv.append({
                         "role": "user",
-                        "content": f"Tool execution results:\n\n{results_text}\n\nPlease provide your final response based on these results."
+                        "content": f"Tool execution results:\n\n{results_text}{_steer_block}\n\nPlease provide your final response based on these results."
                     })
 
                     # Continue loop to let AI process tool results
@@ -594,8 +620,22 @@ class ResponseMixin:
                     if not _live_streamed:
                         _stream_out(clean)
 
-                    final_text = clean
-                    conv.append({"role": "assistant", "content": final_text})
+                    conv.append({"role": "assistant", "content": clean})
+
+                    # A message arrived while the final answer was streaming: don't
+                    # drop it — feed it back and keep going in the same turn.
+                    _late_msgs = _drain_injected()
+                    if _late_msgs:
+                        _prior_final.append(clean)
+                        _stream_out("\n\n")
+                        conv.append({
+                            "role": "user",
+                            "content": "The user sent a follow-up message while you were answering:\n"
+                                       + "\n".join(f"- {m}" for m in _late_msgs),
+                        })
+                        continue
+
+                    final_text = "\n\n".join(_prior_final + [clean]) if _prior_final else clean
                     # Phase 2 / auto-memory: submit to durable worker queue
                     if ephemeral:
                         logger.info("[AutoMemory] ephemeral turn — skipping auto-memory submission")
@@ -623,3 +663,62 @@ class ResponseMixin:
             if conv and conv[-1]["role"] == "user":
                 conv.pop()
             raise  # Re-raise so web_app.py can surface it to the frontend
+
+    # ── /btw side question ────────────────────────────────────────────────────
+    async def side_question(self, question: str, context: List[Dict], model: Optional[str] = None,
+                            progress_note: str = "") -> str:
+        """Answer a quick aside using the current conversation as context.
+
+        Runs independently of any in-flight ``get_response``: no tools, nothing is
+        appended to the real conversation, and no memory is read or written.
+        ``context`` is a list of {role, content} messages (without a system
+        message); ``progress_note`` summarises what the main task is doing now.
+        """
+        if not self.client:
+            raise RuntimeError("Agent has no LLM client")
+        effective_model = self.config.resolve_model(model, role="chat")
+
+        client = self.client
+        from core.models import ProviderConfig as _PC
+        _get_provider = getattr(self.config.models, "get_provider", None)
+        _prov = _get_provider(effective_model) if callable(_get_provider) else None
+        if isinstance(_prov, _PC) and _prov.resolved_base_url != getattr(self.config, "base_url", ""):
+            from openai import AsyncOpenAI as _AsyncOpenAI
+            client = _AsyncOpenAI(
+                base_url=_prov.resolved_base_url,
+                api_key=os.environ.get(_prov.api_key_env, "") or getattr(self.config, "api_key", ""),
+                timeout=120,
+                default_headers={"User-Agent": "BEACON/1.0"},
+            )
+
+        system = (
+            "You are BEACON. The user asked a quick side question (/btw) while your main "
+            "task is still running in the background. Answer it directly and concisely "
+            "from the conversation so far. You have NO tools here and cannot change the "
+            "main task; if the answer needs tools or isn't known, say so briefly. "
+            "Do not restart or re-plan the main task."
+        )
+        if progress_note:
+            system += "\n\nCurrent progress of the main task:\n" + progress_note
+
+        msgs = [{"role": "system", "content": system}]
+        for m in context[-30:]:
+            c = m.get("content", "")
+            if isinstance(c, str) and len(c) > 4000:
+                c = c[:4000] + "\n…[truncated]"
+            msgs.append({"role": m["role"], "content": c})
+        msgs.append({"role": "user", "content": question})
+
+        _info = self.config.models.get(effective_model)
+        _fixed = getattr(_info, "fixed_temperature", None)
+        resp = await asyncio.wait_for(
+            client.chat.completions.create(
+                model=effective_model,
+                messages=msgs,
+                temperature=_fixed if _fixed is not None else self.config.temperature,
+                max_tokens=min(getattr(_info, "max_output", None) or 2048, 2048),
+            ),
+            timeout=120,
+        )
+        text = (resp.choices[0].message.content or "").strip()
+        return _heal_response(text) or text or "(no answer)"

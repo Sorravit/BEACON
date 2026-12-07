@@ -1026,3 +1026,15 @@ textarea::placeholder{color:var(--muted)}
   0%, 100% { opacity: 1; }
   50%       { opacity: 0.4; }
 }
+
+/* mid-task steering + /btw */
+.steer-tag{font-size:10.5px;color:var(--muted);margin-top:6px;opacity:.8}
+.steer-tag.delivered{color:var(--green)}
+.btw-card{align-self:center;width:min(640px,92%);background:var(--surface,#16162a);border:1px dashed var(--border);border-radius:10px;padding:10px 14px;font-size:13px;animation:fadeIn .18s ease}
+.btw-head{display:flex;justify-content:space-between;align-items:center;font-weight:600;color:var(--accent);margin-bottom:4px}
+.btw-x{background:none;border:none;color:var(--muted);font-size:18px;line-height:1;cursor:pointer;padding:0 2px}
+.btw-x:hover{color:var(--text,#fff)}
+.btw-q{color:var(--muted);font-style:italic;margin-bottom:6px}
+.btw-a{line-height:1.5}
+.btw-a.btw-err{color:var(--red)}
+.btw-foot{margin-top:8px;font-size:10.5px;color:var(--muted);opacity:.7}

@@ -10,7 +10,7 @@ from fastapi import APIRouter, HTTPException
 from fastapi.responses import StreamingResponse
 
 from web import state
-from web.schemas import ChatRequest
+from web.schemas import BtwRequest, ChatRequest
 from web.helpers import (
     _auto_title,
     _build_conversation,
@@ -56,6 +56,7 @@ async def chat_stream(req: ChatRequest):
     bg["trim_offset"] = 0
     bg["done_event"] = asyncio.Event()
     bg["activity"] = ""
+    bg["pending"] = []
     bg["task"] = asyncio.create_task(
         _run_agent_bg(req.message, sid, agent, model=req.model, temporary=req.temporary)
     )
@@ -90,8 +91,75 @@ async def stop_chat(session_id: str):
             except (asyncio.CancelledError, asyncio.TimeoutError):
                 pass
         bg["activity"] = ""
+        bg["pending"] = []
         return {"status": "stopped", "session_id": session_id}
     return {"status": "not_running", "session_id": session_id}
+
+
+@router.post("/chat/steer")
+async def chat_steer(req: ChatRequest):
+    """Queue a message for a turn that is already running (Claude-Code style).
+
+    The running agent picks it up at its next tool boundary (or right before it
+    would finish), so the user can redirect it without stopping. If nothing is
+    running the client should use /chat/stream instead.
+    """
+    msg = (req.message or "").strip()
+    if req.session_id not in state._sessions:
+        raise HTTPException(status_code=404, detail="Session not found")
+    if not msg:
+        raise HTTPException(status_code=400, detail="Empty message")
+    bg = state._bg.get(req.session_id)
+    task = bg.get("task") if bg else None
+    if task is None or task.done():
+        return {"status": "not_running", "session_id": req.session_id}
+    bg["pending"].append(msg)
+    return {"status": "queued", "session_id": req.session_id, "queued": len(bg["pending"])}
+
+
+@router.post("/chat/btw")
+async def chat_btw(req: BtwRequest):
+    """/btw — answer a quick side question in parallel with the running task.
+
+    Uses the session's conversation (plus a note about current progress) as
+    context, has no tools, and is never written to history or memory.
+    """
+    q = (req.question or "").strip()
+    s = state._sessions.get(req.session_id)
+    if s is None:
+        raise HTTPException(status_code=404, detail="Session not found")
+    if not q:
+        raise HTTPException(status_code=400, detail="Empty question")
+    agent = state._shared_agent
+    if agent is None:
+        raise HTTPException(status_code=503, detail="Agent not initialised")
+
+    context = [
+        {"role": m["role"], "content": m.get("content", "")}
+        for m in s["messages"] if m.get("role") in ("user", "assistant")
+    ]
+    bg = state._bg.get(req.session_id) or {}
+    task = bg.get("task")
+    running = task is not None and not task.done()
+    progress = ""
+    if running:
+        events = bg.get("event_buf", [])
+        recent_tools = [e for e in events if e.get("type") == "tool"][-8:]
+        partial = "".join(e.get("content", "") for e in events if e.get("type") == "token")[-1500:]
+        progress = "Currently: " + (bg.get("activity") or "working") + "."
+        if recent_tools:
+            progress += "\nRecent tool calls:\n" + "\n".join(
+                f"- {e['name']}({str(e.get('args', ''))[:120]})" for e in recent_tools)
+        if partial.strip():
+            progress += "\nPartial output so far:\n" + partial
+    try:
+        answer = await agent.side_question(q, context, model=req.model, progress_note=progress)
+    except asyncio.TimeoutError:
+        raise HTTPException(status_code=504, detail="Side question timed out")
+    except Exception as e:
+        logger.warning("btw failed [session=%s]: %s", req.session_id[:8], e)
+        raise HTTPException(status_code=500, detail=str(e))
+    return {"status": "ok", "answer": answer, "main_running": running}
 
 
 @router.get("/chat/status/{session_id}")
@@ -280,12 +348,32 @@ async def _run_agent_bg(user_input: str, session_id: str, agent, model: Optional
         # bubble purely from streamed tokens, so without this guard those turns
         # show a blank "no response" bubble. See the emit-fallback below.
         _streamed = {"any": False}
+
+        def _inject_cb() -> list:
+            """Hand queued mid-turn messages to the agent loop and record them."""
+            pend = bg.get("pending") or []
+            if not pend:
+                return []
+            msgs, bg["pending"] = list(pend), []
+            for m in msgs:
+                if not temporary and s is not None:
+                    now = datetime.now().isoformat()
+                    s["messages"].append({"role": "user", "content": m, "ts": now})
+                    s["updated_at"] = now
+                elif temporary:
+                    state._ephemeral.setdefault(session_id, []).append({"role": "user", "content": m})
+                _emit({"type": "steered", "content": m})
+                logger.info("↪ [session=%s] mid-turn message injected", _sid8)
+            if not temporary and s is not None:
+                _schedule_save(session_id)
+            return msgs
+
         try:
             def _token_cb(token: str):
                 if token:
                     _streamed["any"] = True
                 _emit({"type": "token", "content": token})
-            response = await agent.get_response(user_input, conversation=conversation, tools=per_request_tools, token_callback=_token_cb, model=model, ephemeral=temporary)
+            response = await agent.get_response(user_input, conversation=conversation, tools=per_request_tools, token_callback=_token_cb, model=model, ephemeral=temporary, inject_callback=_inject_cb)
             # ── Skill indicator Path-1: agent.py keyword dispatch ──
             _dispatched = getattr(agent, "_last_dispatched_skill", "")
             if _dispatched:
@@ -400,6 +488,12 @@ async def _run_agent_bg(user_input: str, session_id: str, agent, model: Optional
             except Exception as _re:
                 logger.debug(f"SessionReporter save error: {_re}")
         bg["activity"] = ""
+        _leftover = bg.get("pending") or []
+        bg["pending"] = []
+        if _leftover:
+            # Queued in the tiny window after the agent's last poll: hand them
+            # back so the UI can resend them as a fresh turn instead of losing them.
+            bg["event_buf"].append({"type": "leftover", "messages": _leftover})
         # FIX3: guard against None (done_event set lazily in chat_stream)
         _dev = bg.get("done_event")
         if _dev is not None:

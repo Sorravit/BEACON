@@ -84,8 +84,88 @@ async function stopAI() {
   hideStopBtn();
   setActivity('');
   _streamingSet.delete(currentSessionId);
+  _pendingSteer.forEach(p => { p.tag.textContent = '✕ not delivered (stopped)'; });
+  _pendingSteer = [];
   sendBtn.disabled = false;
   setStatus('ready', 'Stopped');
+}
+
+
+// ── Mid-turn steering + /btw ──────────────────────────────────────────────────
+// While the agent is working the input stays enabled (like Claude Code):
+//   • plain text  → POST /chat/steer; the agent folds it in at its next step.
+//   • /btw <q>    → POST /chat/btw; answered in parallel in a throwaway card,
+//                   never saved to history and never interrupts the task.
+let _pendingSteer = [];   // [{el, text}] queued messages not yet picked up by the agent
+
+function addQueuedUserMessage(text) {
+  const ub = createMessage('user', new Date().toISOString());
+  ub.innerHTML = renderMarkdown(text);
+  const tag = document.createElement('div');
+  tag.className = 'steer-tag';
+  tag.textContent = '↪ queued — sent to the agent mid-task';
+  ub.appendChild(tag);
+  const item = {el: ub.closest('.msg') || ub, tag, text};
+  _pendingSteer.push(item);
+  return item;
+}
+
+function markSteerDelivered(text) {
+  const i = _pendingSteer.findIndex(p => p.text === text);
+  if (i < 0) return;
+  _pendingSteer[i].tag.textContent = '✓ picked up by the agent';
+  _pendingSteer[i].tag.classList.add('delivered');
+  _pendingSteer.splice(i, 1);
+}
+
+async function steerCurrentTurn(text) {
+  const sid = currentSessionId;
+  textarea.value = ''; textarea.style.height = 'auto';
+  const item = addQueuedUserMessage(text);
+  try {
+    const r = await fetch('/chat/steer', {method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({message: text, session_id: sid, model: currentModel, temporary: temporaryChat})});
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(d.detail || ('HTTP ' + r.status));
+    if (d.status === 'not_running') {
+      // The turn finished between the click and the request: send it as a normal message.
+      item.el.remove(); _pendingSteer = _pendingSteer.filter(p => p !== item);
+      _streamingSet.delete(sid);
+      textarea.value = text; return sendMessage();
+    }
+  } catch (e) {
+    item.el.remove(); _pendingSteer = _pendingSteer.filter(p => p !== item);
+    textarea.value = text; autoResize();
+    showToast('Could not send mid-task: ' + e.message);
+  }
+}
+
+async function askBtw(question) {
+  if (!currentSessionId) { showToast('/btw needs an open chat'); return; }
+  textarea.value = ''; textarea.style.height = 'auto';
+  const card = document.createElement('div');
+  card.className = 'btw-card';
+  const head = document.createElement('div'); head.className = 'btw-head';
+  const title = document.createElement('span'); title.textContent = '💬 /btw';
+  const x = document.createElement('button'); x.type = 'button'; x.className = 'btw-x'; x.title = 'Dismiss'; x.textContent = '×';
+  x.onclick = () => card.remove();
+  head.appendChild(title); head.appendChild(x);
+  const q = document.createElement('div'); q.className = 'btw-q'; q.textContent = question;
+  const a = document.createElement('div'); a.className = 'btw-a'; a.textContent = 'Thinking…';
+  const foot = document.createElement('div'); foot.className = 'btw-foot';
+  foot.textContent = 'Side answer — not saved to the conversation';
+  card.append(head, q, a, foot);
+  messagesEl.appendChild(card); scrollToBottom();
+  try {
+    const r = await fetch('/chat/btw', {method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({question, session_id: currentSessionId, model: currentModel})});
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(d.detail || ('HTTP ' + r.status));
+    a.innerHTML = renderMarkdown(d.answer || '');
+  } catch (e) {
+    a.textContent = '⚠ ' + e.message; a.classList.add('btw-err');
+  }
+  scrollToBottom();
 }
 
 // ── File attachment state ─────────────────────────────────────────────────────
@@ -800,7 +880,7 @@ async function switchSession(id) {
   document.querySelectorAll('.session-item').forEach(el => {
     el.classList.toggle('active', el.dataset.id === id);
   });
-  sendBtn.disabled = isStreamingSession(id);
+  sendBtn.disabled = false;
   if (!isStreamingSession(id)) setStatus('ready', 'Ready');
   chatTitleEl.title = 'Click to rename this chat';
   try {
@@ -854,7 +934,7 @@ async function reconnectToSession(id) {
   if (isStreamingSession(id)) return;
   _streamingSet.add(id);
   if (id === currentSessionId) {
-    sendBtn.disabled = true; showStopBtn();
+    showStopBtn();
     setStatus('thinking', 'Working\u2026');
   }
   const ab = createMessage('ai');
@@ -905,6 +985,7 @@ async function reconnectToSession(id) {
       tLb.textContent='\u2699 Stopped by user after '+steps+' step'+(steps!==1?'s':'');
       if(acc) flushStreamingElement(tn, renderMarkdown(acc));
       scrollToBottom();
+     }else if(ev.type==='steered'){atl('\u21aa You: '+(ev.content||''),'tool-call');markSteerDelivered(ev.content||'');
      }else if(ev.type==='error'){atl('\u26a0 '+(ev.content||'Unknown error'),'error');tBo.classList.add('open');setStatus('error','Error');
      }
       }
@@ -1047,6 +1128,14 @@ async function loadModels(){
 async function sendMessage(){
   const text=textarea.value.trim();
 
+  // /btw <question> — side question, works whether or not a turn is running.
+  const _btw = text.match(/^\/btw(?:\s+([\s\S]*))?$/i);
+  if (_btw) {
+    const q = (_btw[1] || '').trim();
+    if (!q) { showToast('Usage: /btw <quick question>'); return; }
+    return askBtw(q);
+  }
+
   // ── Answer-to-task routing takes top priority ──────────────────────────────
   // If an agent (Task Mode or Agent Mode) paused with a clarifying question,
   // the user's next chat message is the ANSWER. Route it to the task's /answer
@@ -1100,6 +1189,11 @@ async function sendMessage(){
     return;
   }
 
+  // A turn is already running: send this as a mid-task steering message.
+  if (text && currentSessionId && isStreamingSession(currentSessionId)) {
+    if (_attachedFiles.length > 0) { showToast('Attachments can only be sent when the agent is idle'); return; }
+    return steerCurrentTurn(text);
+  }
   if((!text && _attachedFiles.length===0)||isStreamingSession(currentSessionId))return;
 
   // A draft chat has no server session yet — create it now (first message).
@@ -1141,7 +1235,7 @@ async function sendMessage(){
   const ub=createMessage('user', _msgNow);ub.innerHTML=renderMarkdown(fullText||text);
   textarea.value='';textarea.style.height='auto';
   _attachedFiles=[];renderFilePreviews();
-  _streamingSet.add(currentSessionId);sendBtn.disabled=true;setStatus('thinking','Thinking\u2026');
+  _streamingSet.add(currentSessionId);setStatus('thinking','Thinking\u2026');
   showStopBtn();
 
   const ab=createMessage('ai', _msgNow);
@@ -1156,7 +1250,7 @@ async function sendMessage(){
   tHd.addEventListener('click',()=>{tBo.classList.toggle('open');tTg.textContent=tBo.classList.contains('open')?' \u25b2':' \u25bc';});
   tBl.appendChild(tHd);tBl.appendChild(tBo);ab.appendChild(tBl);
   const tn=document.createElement('div');ab.appendChild(tn);
-  let acc='',steps=0,answerModelLabel='';
+  let acc='',steps=0,answerModelLabel='',leftoverMsgs=null;
 
   function atl(txt,cls){
     const l=document.createElement('div');l.className='thinking-line '+(cls||'');l.textContent=txt;
@@ -1226,6 +1320,10 @@ async function sendMessage(){
           tIc.innerHTML='<span style="color:var(--yellow);font-size:13px">\u23F9</span>';
           tLb.textContent='\u2699 Stopped by user after '+steps+' step'+(steps!==1?'s':'');
           scrollToBottom();
+        }else if(ev.type==='steered'){
+          atl('\u21aa You: '+(ev.content||''),'tool-call');markSteerDelivered(ev.content||'');
+        }else if(ev.type==='leftover'){
+          leftoverMsgs=(ev.messages||[]).slice();
         }else if(ev.type==='error'){
           atl('\u26a0 '+(ev.content||'Unknown error'),'error');tBo.classList.add('open');setStatus('error','Error');
         }
@@ -1270,6 +1368,12 @@ async function sendMessage(){
     setActivity('');
     setStatus('ready','Ready');
     scrollToBottom();
+    // Messages that arrived after the agent's last check: run them as a fresh turn.
+    if(leftoverMsgs&&leftoverMsgs.length){
+      const again=leftoverMsgs.join('\n\n');
+      _pendingSteer.forEach(p=>p.el.remove());_pendingSteer=[];
+      textarea.value=again;setTimeout(sendMessage,0);
+    }
   }
 }
 

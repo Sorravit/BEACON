@@ -61,5 +61,6 @@ def _bg_state(session_id: str) -> dict:
             "trim_offset": 0,     # monotonic index of event_buf[0]; cursors use logical indices
             "done_event":  None,   # FIX1: created lazily inside running event loop
             "activity":    "",
+            "pending":     [],     # mid-turn user messages awaiting injection into the running turn
         }
     return _bg[session_id]
