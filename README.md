@@ -399,7 +399,7 @@ BEACON ships built-in OpenTelemetry tracing and logging. Every tool call is auto
     docker compose up -d otel-collector tempo loki prometheus grafana
     cp .env.example .env     # OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4317
     uv run web_app.py
-    open http://localhost:3000   # Grafana (Tempo / Loki / Prometheus)
+    open http://localhost:4000   # Grafana (Tempo / Loki / Prometheus)
 
 **Key env vars:** OTEL_EXPORTER_OTLP_ENDPOINT (default: http://localhost:4317), OTEL_ENABLED (default: true), BEACON_OTEL_CONSOLE (default: false), SESSION_REPORT_DIR (default: /tmp/beacon_sessions).
 

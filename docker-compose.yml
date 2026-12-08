@@ -61,7 +61,7 @@ services:
     image: grafana/grafana:12.0.2
     container_name: beacon-grafana
     ports:
-      - "3000:3000"
+      - "4000:3000"
     volumes:
       - ./docker/grafana:/etc/grafana/provisioning/datasources:ro
     environment:
